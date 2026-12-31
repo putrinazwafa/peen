@@ -16,6 +16,7 @@ import {
   Layers,
   Loader2,
   Plus,
+  Presentation,
   RotateCw,
   Send,
   Sparkles,
@@ -25,6 +26,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { formatShortDate } from "@/lib/date";
+import { uploadFileToStorage } from "@/lib/upload";
 import type { FlashcardItem, StudySession } from "@/types";
 
 interface StudyBuddyTabProps {
@@ -34,6 +36,21 @@ interface StudyBuddyTabProps {
 }
 
 type StudyMode = "summary" | "flashcards" | "quiz";
+
+function getSourceBadge(sourceType: StudySession["source_type"]) {
+  switch (sourceType) {
+    case "ppt":
+      return { label: "Slide PPT", Icon: Presentation };
+    case "pdf":
+      return { label: "Dokumen PDF", Icon: FileText };
+    case "image":
+      return { label: "Foto / Screenshot", Icon: FileImage };
+    case "text":
+      return { label: "Teks Telegram", Icon: FileText };
+    default:
+      return { label: "Input Web", Icon: FileText };
+  }
+}
 
 export default function StudyBuddyTab({
   studySessions,
@@ -58,6 +75,7 @@ export default function StudyBuddyTab({
   const [genText, setGenText] = useState("");
   const [genFile, setGenFile] = useState<File | null>(null);
   const [generating, setGenerating] = useState(false);
+  const [genStatusText, setGenStatusText] = useState("Memproses AI...");
 
   useEffect(() => {
     if (studySessions.length === 0) {
@@ -145,21 +163,51 @@ export default function StudyBuddyTab({
   async function handleGenerateFromWeb(e: React.FormEvent) {
     e.preventDefault();
     if (!genText.trim() && !genFile) {
-      onNotify("Masukkan teks materi atau pilih foto papan tulis/screenshot.", "error");
+      onNotify("Masukkan teks materi atau pilih file PPTX / PDF / gambar.", "error");
+      return;
+    }
+
+    if (genFile && genFile.name.toLowerCase().endsWith(".ppt")) {
+      onNotify(
+        "File .ppt lama perlu disimpan sebagai .pptx atau .pdf dulu agar bisa dibaca AI.",
+        "error"
+      );
       return;
     }
 
     setGenerating(true);
     try {
-      const formData = new FormData();
-      if (genTitle.trim()) formData.append("title", genTitle.trim());
-      if (genText.trim()) formData.append("text", genText.trim());
-      if (genFile) formData.append("image", genFile);
+      let res: Response;
 
-      const res = await fetch("/api/study-sessions", {
-        method: "POST",
-        body: formData,
-      });
+      if (genFile) {
+        // Upload dulu ke Supabase Storage agar file PPTX/PDF besar (>4MB) aman tanpa limit Vercel
+        setGenStatusText("Mengunggah file...");
+        const uploaded = await uploadFileToStorage(genFile, "study-temp");
+
+        setGenStatusText("Gemini AI sedang menganalisis...");
+        res = await fetch("/api/study-sessions", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            title: genTitle.trim() || undefined,
+            text: genText.trim() || undefined,
+            storage_path: uploaded.path,
+            file_name: genFile.name,
+            mime_type: uploaded.mimeType,
+          }),
+        });
+      } else {
+        setGenStatusText("Gemini AI sedang menganalisis...");
+        res = await fetch("/api/study-sessions", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            title: genTitle.trim() || undefined,
+            text: genText.trim(),
+          }),
+        });
+      }
+
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || "Gagal memproses materi dengan Gemini AI.");
 
@@ -176,6 +224,7 @@ export default function StudyBuddyTab({
       onNotify(err instanceof Error ? err.message : "Gagal memproses materi.", "error");
     } finally {
       setGenerating(false);
+      setGenStatusText("Memproses AI...");
     }
   }
 
@@ -202,7 +251,7 @@ export default function StudyBuddyTab({
               Ruang Belajar Interaktif
             </h2>
             <p className="text-sm text-slate-600 mt-0.5">
-              Otomatis mengubah foto papan tulis, screenshot materi, atau teks panjang menjadi Ringkasan, Flashcard, dan Mini Quiz.
+              Otomatis mengubah slide <strong>PPTX</strong>, dokumen <strong>PDF</strong>, foto papan tulis, screenshot, atau teks panjang menjadi Ringkasan, Flashcard, dan Mini Quiz.
             </p>
           </div>
 
@@ -212,7 +261,7 @@ export default function StudyBuddyTab({
             className="inline-flex items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-sky-500 to-blue-500 hover:from-sky-600 hover:to-blue-600 text-white font-semibold text-sm px-4 py-2.5 shadow-sm transition shrink-0"
           >
             <Plus className="w-4 h-4" />
-            Buat dari Web (AI)
+            Upload PPT / Buat AI
           </button>
         </div>
 
@@ -220,7 +269,7 @@ export default function StudyBuddyTab({
           <Send className="w-4 h-4 text-sky-600 mt-0.5 shrink-0" />
           <div>
             <span className="font-semibold">Kirim via Bot Telegram:</span> kirim{" "}
-            <strong>foto papan tulis / screenshot</strong> dengan caption{" "}
+            <strong>file PPTX / PDF</strong> atau <strong>foto papan tulis</strong> dengan caption{" "}
             <code className="px-1.5 py-0.5 rounded bg-white border border-sky-200 font-mono text-xs">
               /study Judul Topik
             </code>{" "}
@@ -242,9 +291,9 @@ export default function StudyBuddyTab({
             Belum ada materi Study Buddy
           </h3>
           <p className="text-sm text-slate-600 max-w-md mx-auto mt-1.5">
-            Kirim foto papan tulis atau teks materi ke Bot Telegram dengan perintah{" "}
+            Kirim file PPTX, PDF, foto papan tulis, atau teks ke Bot Telegram dengan perintah{" "}
             <code className="font-mono font-semibold">/study</code>, atau klik tombol{" "}
-            <strong>Buat dari Web (AI)</strong> di atas!
+            <strong>Upload PPT / Buat AI</strong> di atas!
           </p>
         </section>
       ) : (
@@ -259,6 +308,7 @@ export default function StudyBuddyTab({
                 const isActive = session.id === selectedSessionId;
                 const totalCards = session.flashcards?.length ?? 0;
                 const doneCards = (session.flashcards ?? []).filter((c) => c.mastered).length;
+                const { label: sourceLabel, Icon: SourceIcon } = getSourceBadge(session.source_type);
 
                 return (
                   <div
@@ -277,17 +327,9 @@ export default function StudyBuddyTab({
                   >
                     <div className="flex items-start justify-between gap-2">
                       <div className="flex items-center gap-1.5 text-[11px] font-semibold">
-                        {session.source_type === "image" ? (
-                          <FileImage className="w-3.5 h-3.5" />
-                        ) : (
-                          <FileText className="w-3.5 h-3.5" />
-                        )}
+                        <SourceIcon className="w-3.5 h-3.5" />
                         <span className={isActive ? "text-sky-100" : "text-sky-700"}>
-                          {session.source_type === "image"
-                            ? "Foto / Screenshot"
-                            : session.source_type === "text"
-                            ? "Teks Telegram"
-                            : "Input Web"}
+                          {sourceLabel}
                         </span>
                       </div>
 
@@ -370,9 +412,7 @@ export default function StudyBuddyTab({
                 </div>
               </div>
 
-              {/* ------------------------------------------------------------
-                  MODE 1: RINGKASAN INTI
-                 ------------------------------------------------------------ */}
+              {/* MODE 1: RINGKASAN INTI */}
               {mode === "summary" && (
                 <div className="mt-6 space-y-3">
                   <div className="flex items-center justify-between">
@@ -404,9 +444,7 @@ export default function StudyBuddyTab({
                 </div>
               )}
 
-              {/* ------------------------------------------------------------
-                  MODE 2: FLASHCARD INTERAKTIF (FLIP ANIMATION + HAFAL/ULANGI)
-                 ------------------------------------------------------------ */}
+              {/* MODE 2: FLASHCARD INTERAKTIF */}
               {mode === "flashcards" && (
                 <div className="mt-6 space-y-5">
                   <div className="flex flex-wrap items-center justify-between gap-3">
@@ -434,7 +472,6 @@ export default function StudyBuddyTab({
                     </button>
                   </div>
 
-                  {/* Progress Bar */}
                   <div className="h-2 w-full rounded-full bg-sky-100 overflow-hidden">
                     <div
                       className="h-full bg-gradient-to-r from-sky-400 to-blue-500 transition-all duration-300"
@@ -466,7 +503,6 @@ export default function StudyBuddyTab({
                     </div>
                   ) : (
                     <>
-                      {/* 3D Flip Card */}
                       <div
                         onClick={() => setIsFlipped((f) => !f)}
                         role="button"
@@ -481,7 +517,6 @@ export default function StudyBuddyTab({
                             isFlipped ? "is-flipped" : ""
                           }`}
                         >
-                          {/* Sisi Depan (Pertanyaan) */}
                           <div className="flip-card-face absolute inset-0 rounded-3xl border-2 border-sky-200 bg-gradient-to-br from-white via-sky-50/50 to-sky-100/70 p-6 sm:p-8 flex flex-col justify-between shadow-sm">
                             <div className="flex items-center justify-between text-xs font-bold text-sky-600">
                               <span>
@@ -505,7 +540,6 @@ export default function StudyBuddyTab({
                             </p>
                           </div>
 
-                          {/* Sisi Belakang (Jawaban) */}
                           <div className="flip-card-face flip-card-back absolute inset-0 rounded-3xl border-2 border-blue-400 bg-gradient-to-br from-sky-600 to-blue-600 text-white p-6 sm:p-8 flex flex-col justify-between shadow-md">
                             <div className="flex items-center justify-between text-xs font-bold text-sky-100">
                               <span>JAWABAN</span>
@@ -525,7 +559,6 @@ export default function StudyBuddyTab({
                         </div>
                       </div>
 
-                      {/* Controls: Prev/Next + Ulangi / Sudah Hafal */}
                       <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-1">
                         <div className="flex items-center gap-2">
                           <button
@@ -578,12 +611,9 @@ export default function StudyBuddyTab({
                 </div>
               )}
 
-              {/* ------------------------------------------------------------
-                  MODE 3: MINI QUIZ PILIHAN GANDA + SKOR & PENJELASAN
-                 ------------------------------------------------------------ */}
+              {/* MODE 3: MINI QUIZ */}
               {mode === "quiz" && (
                 <div className="mt-6 space-y-5">
-                  {/* Live Score Banner */}
                   <div className="rounded-2xl border border-sky-200 bg-sky-50/80 p-4 flex flex-wrap items-center justify-between gap-3">
                     <div>
                       <p className="text-xs font-bold uppercase tracking-wider text-sky-700">
@@ -703,18 +733,18 @@ export default function StudyBuddyTab({
       )}
 
       {/* ====================================================================
-          MODAL BUAT MATERI STUDY BUDDY LANGSUNG DARI WEB (TEKS / GAMBAR)
+          MODAL BUAT MATERI STUDY BUDDY (PPTX / PDF / GAMBAR / TEKS)
          ==================================================================== */}
       {createOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 backdrop-blur-sm p-4">
-          <div className="w-full max-w-lg rounded-3xl bg-white border border-sky-200 p-6 shadow-2xl">
+          <div className="w-full max-w-lg rounded-3xl bg-white border border-sky-200 p-6 shadow-2xl max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between mb-4">
               <div>
                 <h3 className="font-display text-xl font-bold text-slate-900">
                   Olah Materi dengan Gemini AI
                 </h3>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Paste catatan panjang atau unggah foto papan tulis / screenshot materi.
+                  Unggah file <strong>PowerPoint (.pptx)</strong>, <strong>PDF</strong>, foto papan tulis, atau paste teks panjang.
                 </p>
               </div>
               <button
@@ -733,7 +763,7 @@ export default function StudyBuddyTab({
                 </label>
                 <input
                   type="text"
-                  placeholder="Misal: Bab 3 — Struktur Data Graph & BFS/DFS"
+                  placeholder="Otomatis dari nama file PPT/PDF jika dikosongkan"
                   value={genTitle}
                   onChange={(e) => setGenTitle(e.target.value)}
                   className="w-full rounded-xl border border-sky-200 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-sky-400"
@@ -742,27 +772,41 @@ export default function StudyBuddyTab({
 
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Upload Foto Papan Tulis / Screenshot (Opsional)
+                  Upload Slide PPTX / PDF / Foto Papan Tulis (Opsional)
                 </label>
-                <label className="flex items-center justify-center gap-2 rounded-2xl border border-dashed border-sky-300 bg-sky-50/50 hover:bg-sky-50 p-4 cursor-pointer text-sm text-sky-700 font-medium transition">
-                  <Upload className="w-4 h-4" />
-                  <span>{genFile ? genFile.name : "Pilih gambar (JPG, PNG, WebP)"}</span>
+                <label className="flex flex-col items-center justify-center gap-1.5 rounded-2xl border-2 border-dashed border-sky-300 bg-sky-50/50 hover:bg-sky-50 p-4 cursor-pointer text-center transition">
+                  <Upload className="w-5 h-5 text-sky-600" />
+                  <span className="text-sm text-sky-800 font-semibold">
+                    {genFile ? genFile.name : "Pilih file .pptx, .pdf, atau gambar"}
+                  </span>
+                  <span className="text-[11px] text-slate-500">
+                    Mendukung PowerPoint (.pptx), PDF slide, JPG, PNG, WebP
+                  </span>
                   <input
                     type="file"
-                    accept="image/*"
+                    accept=".pptx,.pdf,image/*"
                     className="hidden"
                     onChange={(e) => setGenFile(e.target.files?.[0] ?? null)}
                   />
                 </label>
+                {genFile && (
+                  <button
+                    type="button"
+                    onClick={() => setGenFile(null)}
+                    className="mt-1.5 text-xs text-rose-600 hover:underline"
+                  >
+                    Hapus file terpilih
+                  </button>
+                )}
               </div>
 
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Teks Materi / Catatan Panjang
+                  Teks Materi / Catatan Tambahan (Opsional jika sudah upload file)
                 </label>
                 <textarea
-                  rows={5}
-                  placeholder="Copy-paste materi kuliah di sini..."
+                  rows={4}
+                  placeholder="Copy-paste materi kuliah atau fokus pertanyaan yang ingin ditekankan..."
                   value={genText}
                   onChange={(e) => setGenText(e.target.value)}
                   className="w-full rounded-xl border border-sky-200 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-sky-400"
@@ -786,7 +830,7 @@ export default function StudyBuddyTab({
                   {generating ? (
                     <>
                       <Loader2 className="w-4 h-4 animate-spin" />
-                      Memproses AI...
+                      {genStatusText}
                     </>
                   ) : (
                     <>

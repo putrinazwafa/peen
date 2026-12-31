@@ -54,9 +54,14 @@ export async function sendTelegramMessage(
   }
 }
 
-export async function downloadTelegramFile(fileId: string): Promise<{
+export async function downloadTelegramFile(
+  fileId: string,
+  fallbackFileName?: string,
+  fallbackMimeType?: string
+): Promise<{
   buffer: Buffer;
   mimeType: string;
+  fileName: string;
 }> {
   const token = getBotToken();
   const fileMetaRes = await fetch(
@@ -82,14 +87,28 @@ export async function downloadTelegramFile(fileId: string): Promise<{
   }
 
   const arrayBuffer = await fileRes.arrayBuffer();
-  const ext = filePath.split(".").pop()?.toLowerCase();
-  let mimeType = fileRes.headers.get("content-type") || "image/jpeg";
+  const fileName = fallbackFileName || filePath.split("/").pop() || "file";
+  const ext = fileName.split(".").pop()?.toLowerCase();
+
+  let mimeType =
+    fallbackMimeType || fileRes.headers.get("content-type") || "application/octet-stream";
   if (ext === "png") mimeType = "image/png";
   else if (ext === "webp") mimeType = "image/webp";
   else if (ext === "jpg" || ext === "jpeg") mimeType = "image/jpeg";
+  else if (ext === "pdf") mimeType = "application/pdf";
+  else if (ext === "pptx") {
+    mimeType =
+      "application/vnd.openxmlformats-officedocument.presentationml.presentation";
+  } else if (ext === "ppt") {
+    mimeType = "application/vnd.ms-powerpoint";
+  } else if (ext === "docx") {
+    mimeType =
+      "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+  }
 
   return {
     buffer: Buffer.from(arrayBuffer),
     mimeType,
+    fileName,
   };
 }

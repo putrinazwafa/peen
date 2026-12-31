@@ -105,7 +105,7 @@ CREATE TABLE IF NOT EXISTS public.study_sessions (
   course_id UUID REFERENCES public.courses(id) ON DELETE SET NULL,
   title TEXT NOT NULL,
   source_type TEXT NOT NULL DEFAULT 'text' CHECK (
-    source_type IN ('text', 'image', 'manual')
+    source_type IN ('text', 'image', 'ppt', 'pdf', 'manual')
   ),
   raw_excerpt TEXT NOT NULL DEFAULT '',
   summary JSONB NOT NULL DEFAULT '[]'::jsonb,

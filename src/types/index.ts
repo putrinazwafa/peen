@@ -79,7 +79,7 @@ export interface StudySession {
   id: string;
   course_id: string | null;
   title: string;
-  source_type: "text" | "image" | "manual";
+  source_type: "text" | "image" | "ppt" | "pdf" | "manual";
   raw_excerpt: string;
   summary: string[];
   flashcards: FlashcardItem[];

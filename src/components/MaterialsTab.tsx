@@ -3,18 +3,23 @@
 import React, { useEffect, useMemo, useState } from "react";
 import {
   BookOpen,
+  CheckCircle2,
   Edit3,
   ExternalLink,
   FileText,
   FolderOpen,
   Heart,
+  Loader2,
   Plus,
+  Presentation,
   Search,
   Send,
   Trash2,
+  Upload,
   X,
 } from "lucide-react";
 import { formatShortDate, sortCourses } from "@/lib/date";
+import { uploadFileToStorage } from "@/lib/upload";
 import type { Course, Material } from "@/types";
 
 interface MaterialsTabProps {
@@ -31,15 +36,21 @@ const EMPTY_MATERIAL_FORM = {
   notes: "",
 };
 
-function getLinkLabel(url: string): string {
+function getLinkMeta(url: string): { label: string; isPpt: boolean } {
   const lower = url.toLowerCase();
+  if (lower.includes(".pptx") || lower.includes(".ppt")) {
+    return { label: "Buka / Unduh PPT", isPpt: true };
+  }
+  if (lower.includes(".pdf")) {
+    return { label: "Buka / Unduh PDF", isPpt: false };
+  }
   if (lower.includes("drive.google.com") || lower.includes("docs.google.com")) {
-    return "Buka di Google Drive";
+    return { label: "Buka di Google Drive", isPpt: false };
   }
   if (lower.includes("youtube.com") || lower.includes("youtu.be")) {
-    return "Buka Video Referensi";
+    return { label: "Buka Video Referensi", isPpt: false };
   }
-  return "Buka Link Materi";
+  return { label: "Buka Link Materi", isPpt: false };
 }
 
 export default function MaterialsTab({
@@ -56,6 +67,8 @@ export default function MaterialsTab({
   const [modalOpen, setModalOpen] = useState(false);
   const [editingMaterial, setEditingMaterial] = useState<Material | null>(null);
   const [form, setForm] = useState(EMPTY_MATERIAL_FORM);
+  const [uploadedFileName, setUploadedFileName] = useState<string>("");
+  const [uploadingFile, setUploadingFile] = useState(false);
   const [saving, setSaving] = useState(false);
 
   // Otomatis pilih MK pertama jika belum ada yang dipilih atau MK lama sudah dihapus
@@ -98,6 +111,7 @@ export default function MaterialsTab({
 
   function openAddModal() {
     setEditingMaterial(null);
+    setUploadedFileName("");
     setForm({
       course_id: selectedCourseId || sortedCourses[0]?.id || "",
       title: "",
@@ -109,6 +123,7 @@ export default function MaterialsTab({
 
   function openEditModal(material: Material) {
     setEditingMaterial(material);
+    setUploadedFileName("");
     setForm({
       course_id: material.course_id,
       title: material.title,
@@ -116,6 +131,33 @@ export default function MaterialsTab({
       notes: material.notes || "",
     });
     setModalOpen(true);
+  }
+
+  async function handleFileUpload(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    if (file.size > 50 * 1024 * 1024) {
+      onNotify("Ukuran file maksimal 50MB.", "error");
+      return;
+    }
+
+    setUploadingFile(true);
+    try {
+      const { publicUrl } = await uploadFileToStorage(file, "materials");
+      setUploadedFileName(file.name);
+      setForm((prev) => ({
+        ...prev,
+        title: prev.title.trim() ? prev.title : file.name.replace(/\.[^/.]+$/, ""),
+        link_url: publicUrl,
+      }));
+      onNotify(`File "${file.name}" berhasil diunggah!`);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : "Gagal mengunggah file.", "error");
+    } finally {
+      setUploadingFile(false);
+      e.target.value = "";
+    }
   }
 
   async function handleSaveMaterial(e: React.FormEvent) {
@@ -173,7 +215,7 @@ export default function MaterialsTab({
               Pilih Mata Kuliah
             </h2>
             <p className="text-sm text-[#7B5A45] mt-0.5">
-              Daftar MK tersinkronisasi otomatis dari Tab 1. Klik salah satu MK untuk melihat koleksi materinya.
+              Daftar MK tersinkronisasi otomatis dari Tab 1. Mendukung upload langsung PPT/PDF maupun link Google Drive.
             </p>
           </div>
 
@@ -184,7 +226,7 @@ export default function MaterialsTab({
             className="inline-flex items-center justify-center gap-2 rounded-2xl bg-[#7F4F24] hover:bg-[#6A401B] disabled:opacity-45 text-[#FFFDF9] font-semibold text-sm px-4 py-2.5 shadow-sm transition"
           >
             <Plus className="w-4 h-4" />
-            Tambah Materi Manual
+            Tambah / Upload Materi
           </button>
         </div>
 
@@ -192,9 +234,13 @@ export default function MaterialsTab({
         <div className="mb-5 rounded-2xl border border-[#E7D4BF] bg-[#FAF1E6]/90 px-4 py-3 text-xs sm:text-sm text-[#63412B] flex items-start gap-2.5">
           <Send className="w-4 h-4 text-[#8B5A3C] mt-0.5 shrink-0" />
           <div>
-            <span className="font-semibold">Input Otomatis dari Telegram:</span> kirim format{" "}
+            <span className="font-semibold">Input Otomatis dari Telegram:</span> kirim{" "}
             <code className="px-1.5 py-0.5 rounded bg-white/80 border border-[#E2CBB2] text-[#5B3721] font-mono text-xs">
-              /materi Nama/Kode MK | Judul Materi | Link Google Drive atau Catatan
+              /materi Nama MK | Judul | Link GDrive
+            </code>{" "}
+            atau kirim langsung <strong>file PPT / PDF</strong> dengan caption{" "}
+            <code className="px-1.5 py-0.5 rounded bg-white/80 border border-[#E2CBB2] text-[#5B3721] font-mono text-xs">
+              /materi Nama MK | Judul Materi
             </code>
           </div>
         </div>
@@ -298,98 +344,105 @@ export default function MaterialsTab({
               </p>
               <p className="text-sm text-[#86634B] mt-1">
                 Kirim via Telegram dengan <code className="font-mono">/materi</code> atau klik tombol{" "}
-                <strong>Tambah Materi Manual</strong> di atas.
+                <strong>Tambah / Upload Materi</strong> di atas untuk unggah PPT/PDF.
               </p>
             </div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {visibleMaterials.map((material) => (
-                <article
-                  key={material.id}
-                  className="rounded-2xl border border-[#E7D5C1] bg-white p-5 flex flex-col justify-between gap-4 shadow-sm hover:shadow-md hover:border-[#C7A17E] transition"
-                >
-                  <div>
-                    <div className="flex items-start justify-between gap-2 mb-2">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <span
-                          className={`text-[11px] font-bold px-2.5 py-0.5 rounded-full ${
-                            material.source === "telegram"
-                              ? "bg-[#EFE1D1] text-[#6F452E]"
-                              : "bg-[#F7EFE6] text-[#8B5A3C]"
-                          }`}
-                        >
-                          {material.source === "telegram" ? "Via Telegram" : "Input Web"}
-                        </span>
-                        <span className="text-xs text-[#93735B]">
-                          {formatShortDate(material.created_at)}
-                        </span>
+              {visibleMaterials.map((material) => {
+                const linkMeta = material.link_url ? getLinkMeta(material.link_url) : null;
+                return (
+                  <article
+                    key={material.id}
+                    className="rounded-2xl border border-[#E7D5C1] bg-white p-5 flex flex-col justify-between gap-4 shadow-sm hover:shadow-md hover:border-[#C7A17E] transition"
+                  >
+                    <div>
+                      <div className="flex items-start justify-between gap-2 mb-2">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span
+                            className={`text-[11px] font-bold px-2.5 py-0.5 rounded-full ${
+                              material.source === "telegram"
+                                ? "bg-[#EFE1D1] text-[#6F452E]"
+                                : "bg-[#F7EFE6] text-[#8B5A3C]"
+                            }`}
+                          >
+                            {material.source === "telegram" ? "Via Telegram" : "Input Web"}
+                          </span>
+                          <span className="text-xs text-[#93735B]">
+                            {formatShortDate(material.created_at)}
+                          </span>
+                        </div>
+
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => openEditModal(material)}
+                            title="Edit Materi"
+                            className="p-1.5 rounded-xl text-[#8B5A3C] hover:bg-[#F5E9DB] transition"
+                          >
+                            <Edit3 className="w-4 h-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteMaterial(material)}
+                            title="Hapus Materi"
+                            className="p-1.5 rounded-xl text-[#A96B52] hover:text-rose-600 hover:bg-rose-50 transition"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
                       </div>
 
-                      <div className="flex items-center gap-1 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => openEditModal(material)}
-                          title="Edit Materi"
-                          className="p-1.5 rounded-xl text-[#8B5A3C] hover:bg-[#F5E9DB] transition"
-                        >
-                          <Edit3 className="w-4 h-4" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteMaterial(material)}
-                          title="Hapus Materi"
-                          className="p-1.5 rounded-xl text-[#A96B52] hover:text-rose-600 hover:bg-rose-50 transition"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      </div>
+                      <h4 className="font-display font-bold text-lg text-[#432818] leading-snug">
+                        {material.title}
+                      </h4>
+
+                      {material.notes && (
+                        <p className="text-sm text-[#6C4F3D] mt-2 whitespace-pre-line leading-relaxed">
+                          {material.notes}
+                        </p>
+                      )}
                     </div>
 
-                    <h4 className="font-display font-bold text-lg text-[#432818] leading-snug">
-                      {material.title}
-                    </h4>
-
-                    {material.notes && (
-                      <p className="text-sm text-[#6C4F3D] mt-2 whitespace-pre-line leading-relaxed">
-                        {material.notes}
-                      </p>
-                    )}
-                  </div>
-
-                  <div className="pt-3 border-t border-[#F0E3D4] flex items-center justify-between gap-2">
-                    {material.link_url ? (
-                      <a
-                        href={material.link_url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-2 rounded-xl bg-[#7F4F24] hover:bg-[#653E1B] text-white text-xs font-semibold px-4 py-2 transition"
-                      >
-                        <ExternalLink className="w-3.5 h-3.5" />
-                        {getLinkLabel(material.link_url)}
-                      </a>
-                    ) : (
-                      <span className="inline-flex items-center gap-1.5 text-xs text-[#9C7D66]">
-                        <FileText className="w-3.5 h-3.5" />
-                        Catatan teks tanpa link eksternal
-                      </span>
-                    )}
-                  </div>
-                </article>
-              ))}
+                    <div className="pt-3 border-t border-[#F0E3D4] flex items-center justify-between gap-2">
+                      {material.link_url && linkMeta ? (
+                        <a
+                          href={material.link_url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-2 rounded-xl bg-[#7F4F24] hover:bg-[#653E1B] text-white text-xs font-semibold px-4 py-2 transition"
+                        >
+                          {linkMeta.isPpt ? (
+                            <Presentation className="w-3.5 h-3.5" />
+                          ) : (
+                            <ExternalLink className="w-3.5 h-3.5" />
+                          )}
+                          {linkMeta.label}
+                        </a>
+                      ) : (
+                        <span className="inline-flex items-center gap-1.5 text-xs text-[#9C7D66]">
+                          <FileText className="w-3.5 h-3.5" />
+                          Catatan teks tanpa link eksternal
+                        </span>
+                      )}
+                    </div>
+                  </article>
+                );
+              })}
             </div>
           )}
         </section>
       )}
 
       {/* ====================================================================
-          MODAL TAMBAH / EDIT MATERI MANUAL
+          MODAL TAMBAH / EDIT MATERI (MENDUKUNG UPLOAD PPT/PDF & LINK GDRIVE)
          ==================================================================== */}
       {modalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#3C2214]/45 backdrop-blur-sm p-4">
-          <div className="w-full max-w-lg rounded-3xl bg-[#FFFDF9] border border-[#DFC7AE] p-6 shadow-2xl">
+          <div className="w-full max-w-lg rounded-3xl bg-[#FFFDF9] border border-[#DFC7AE] p-6 shadow-2xl max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between mb-4">
               <h3 className="font-display text-xl font-bold text-[#4A2C1D]">
-                {editingMaterial ? "Edit Materi Perkuliahan" : "Tambah Materi Perkuliahan"}
+                {editingMaterial ? "Edit Materi Perkuliahan" : "Tambah / Upload Materi"}
               </h3>
               <button
                 type="button"
@@ -419,6 +472,43 @@ export default function MaterialsTab({
                 </select>
               </div>
 
+              {/* Upload PPT / PDF langsung ke Supabase Storage */}
+              <div>
+                <label className="block text-xs font-semibold text-[#5E3818] mb-1">
+                  Upload File PPT / PPTX / PDF / DOCX (Opsional, maks 50MB)
+                </label>
+                <label className="flex flex-col items-center justify-center gap-1.5 rounded-2xl border-2 border-dashed border-[#D6B898] bg-[#FAF2E8]/70 hover:bg-[#F5E8D8] p-4 cursor-pointer text-center transition">
+                  {uploadingFile ? (
+                    <span className="inline-flex items-center gap-2 text-sm font-semibold text-[#7F4F24]">
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      Mengunggah file ke penyimpanan...
+                    </span>
+                  ) : uploadedFileName ? (
+                    <span className="inline-flex items-center gap-2 text-sm font-semibold text-emerald-700">
+                      <CheckCircle2 className="w-4 h-4" />
+                      Terunggah: {uploadedFileName}
+                    </span>
+                  ) : (
+                    <>
+                      <Upload className="w-5 h-5 text-[#8B5A3C]" />
+                      <span className="text-sm font-semibold text-[#5E3818]">
+                        Pilih file PPT / PPTX / PDF dari perangkat
+                      </span>
+                      <span className="text-[11px] text-[#8B6A52]">
+                        Link otomatis terisi setelah selesai diunggah
+                      </span>
+                    </>
+                  )}
+                  <input
+                    type="file"
+                    accept=".ppt,.pptx,.pdf,.doc,.docx,image/*"
+                    disabled={uploadingFile}
+                    className="hidden"
+                    onChange={handleFileUpload}
+                  />
+                </label>
+              </div>
+
               <div>
                 <label className="block text-xs font-semibold text-[#5E3818] mb-1">
                   Judul Materi *
@@ -435,11 +525,11 @@ export default function MaterialsTab({
 
               <div>
                 <label className="block text-xs font-semibold text-[#5E3818] mb-1">
-                  Link Google Drive / Web (Opsional)
+                  Link File / Google Drive / Web (Opsional)
                 </label>
                 <input
                   type="url"
-                  placeholder="https://drive.google.com/file/d/..."
+                  placeholder="https://drive.google.com/file/d/... (otomatis terisi jika upload file)"
                   value={form.link_url}
                   onChange={(e) => setForm((p) => ({ ...p, link_url: e.target.value }))}
                   className="w-full rounded-xl border border-[#DFC7AE] bg-white px-3 py-2 text-sm text-[#4A2C1D] focus:outline-none focus:ring-2 focus:ring-[#B08968]"
@@ -462,6 +552,7 @@ export default function MaterialsTab({
               <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"
+                  disabled={saving || uploadingFile}
                   onClick={() => setModalOpen(false)}
                   className="px-4 py-2 rounded-xl text-sm font-semibold text-[#7B5A45] hover:bg-[#F3E6D8]"
                 >
@@ -469,7 +560,7 @@ export default function MaterialsTab({
                 </button>
                 <button
                   type="submit"
-                  disabled={saving}
+                  disabled={saving || uploadingFile}
                   className="px-5 py-2 rounded-xl text-sm font-semibold text-white bg-[#7F4F24] hover:bg-[#653E1B] disabled:opacity-50"
                 >
                   {saving ? "Menyimpan..." : editingMaterial ? "Simpan Perubahan" : "Simpan Materi"}

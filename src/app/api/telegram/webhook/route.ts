@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { formatDeadlineWIB, getDeadlineUrgency, sortCourses, sortDeadlines } from "@/lib/date";
 import { generateStudyPack } from "@/lib/gemini";
+import { detectFileKind, extractPptxText } from "@/lib/ppt";
 import { getSupabaseAdmin } from "@/lib/supabase";
 import {
   downloadTelegramFile,
@@ -14,10 +15,19 @@ import type { Course, Todo } from "@/types";
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
+const STORAGE_BUCKET = "course-materials";
+
 interface TelegramPhotoSize {
   file_id: string;
   width: number;
   height: number;
+}
+
+interface TelegramDocument {
+  file_id: string;
+  file_name?: string;
+  mime_type?: string;
+  file_size?: number;
 }
 
 interface TelegramMessage {
@@ -26,6 +36,7 @@ interface TelegramMessage {
   text?: string;
   caption?: string;
   photo?: TelegramPhotoSize[];
+  document?: TelegramDocument;
 }
 
 interface TelegramUpdate {
@@ -36,6 +47,16 @@ interface TelegramUpdate {
 function stripCommand(input: string, cmd: string): string {
   const regex = new RegExp(`^/${cmd}(?:@[a-zA-Z0-9_]+)?\\s*`, "i");
   return input.replace(regex, "").trim();
+}
+
+function sanitizeFileName(name: string): string {
+  return (
+    name
+      .normalize("NFKD")
+      .replace(/[^a-zA-Z0-9._-]/g, "_")
+      .replace(/_+/g, "_")
+      .slice(0, 120) || "materi"
+  );
 }
 
 function matchCourse(courses: Course[], query: string): Course | null {
@@ -87,12 +108,13 @@ function buildHelpMessage(): string {
     "<b>🌸 Student OS Bot — Panduan Perintah</b>",
     "",
     "<b>1. Simpan Materi ke Tab 2:</b>",
-    "<code>/materi Nama/Kode MK | Judul Materi | Link GDrive atau Catatan</code>",
-    "<i>Contoh:</i>",
-    "<code>/materi Basis Data | Pertemuan 4 Normalisasi | https://drive.google.com/file/d/xxx Catatan: pelajari 3NF</code>",
+    "• Kirim teks/link:",
+    "  <code>/materi Nama/Kode MK | Judul Materi | Link GDrive atau Catatan</code>",
+    "• Atau kirim <b>file PPT/PPTX/PDF</b> dengan caption:",
+    "  <code>/materi Nama/Kode MK | Judul Materi</code>",
     "",
     "<b>2. Olah Materi ke Tab 3 (Study Buddy AI):</b>",
-    "• Kirim <b>foto papan tulis / screenshot</b> dengan caption:",
+    "• Kirim <b>file PPTX / PDF</b> atau <b>foto papan tulis</b> dengan caption:",
     "  <code>/study Judul Topik</code>",
     "• Atau kirim <b>teks panjang</b>:",
     "  <code>/study [copy-paste materi panjang]</code>",
@@ -131,6 +153,7 @@ export async function POST(request: Request) {
 
   const rawText = (message.text || message.caption || "").trim();
   const hasPhoto = Array.isArray(message.photo) && message.photo.length > 0;
+  const hasDocument = Boolean(message.document?.file_id);
 
   try {
     // ------------------------------------------------------------------
@@ -215,28 +238,32 @@ export async function POST(request: Request) {
 
     // ------------------------------------------------------------------
     // /materi [Nama/Kode MK] | [Judul Materi] | [Link GDrive atau Catatan]
+    //         (Juga mendukung lampiran file PPT / PPTX / PDF!)
     // ------------------------------------------------------------------
     if (/^\/materi(?:@\w+)?\b/i.test(rawText)) {
       const payload = stripCommand(rawText, "materi");
       const parts = payload.split("|").map((p) => p.trim());
 
-      if (parts.length < 2 || !parts[0] || !parts[1]) {
+      const courseQuery = parts[0] || "";
+      const docName = message.document?.file_name || "";
+      const materialTitle =
+        parts[1] || (hasDocument && docName ? docName.replace(/\.[^/.]+$/, "") : "");
+
+      if (!courseQuery || !materialTitle) {
         await sendTelegramMessage(
           chatId,
           [
             "⚠️ Format <code>/materi</code> belum lengkap.",
             "",
-            "Gunakan format:",
-            "<code>/materi Nama/Kode MK | Judul Materi | Link GDrive atau Catatan</code>",
+            "• Teks/Link: <code>/materi Nama/Kode MK | Judul Materi | Link atau Catatan</code>",
+            "• File PPT/PDF: kirim file dengan caption <code>/materi Nama/Kode MK | Judul Materi</code>",
           ].join("\n")
         );
         return NextResponse.json({ ok: true });
       }
 
-      const courseQuery = parts[0];
-      const materialTitle = parts[1];
       const contentRaw = parts.slice(2).join(" | ").trim();
-      const { linkUrl, notes } = extractUrlAndNotes(contentRaw);
+      let { linkUrl, notes } = extractUrlAndNotes(contentRaw);
 
       const supabase = getSupabaseAdmin();
       const { data: coursesData, error: coursesErr } = await supabase
@@ -251,7 +278,12 @@ export async function POST(request: Request) {
         const availableList =
           courses.length > 0
             ? courses
-                .map((c) => `• ${escapeTelegramHtml(c.name)}${c.code ? ` (${escapeTelegramHtml(c.code)})` : ""}`)
+                .map(
+                  (c) =>
+                    `• ${escapeTelegramHtml(c.name)}${
+                      c.code ? ` (${escapeTelegramHtml(c.code)})` : ""
+                    }`
+                )
                 .join("\n")
             : "(Belum ada MK di Jadwal Kuliah)";
 
@@ -265,6 +297,31 @@ export async function POST(request: Request) {
           ].join("\n")
         );
         return NextResponse.json({ ok: true });
+      }
+
+      // Jika mengirim file dokumen (PPT/PPTX/PDF/DOCX), upload ke Supabase Storage
+      if (hasDocument && message.document) {
+        const downloaded = await downloadTelegramFile(
+          message.document.file_id,
+          message.document.file_name,
+          message.document.mime_type
+        );
+        const objectPath = `materials/${Date.now()}-${sanitizeFileName(downloaded.fileName)}`;
+        const { error: uploadErr } = await supabase.storage
+          .from(STORAGE_BUCKET)
+          .upload(objectPath, downloaded.buffer, {
+            contentType: downloaded.mimeType,
+            upsert: false,
+          });
+        if (uploadErr) throw uploadErr;
+
+        const { data: pubData } = supabase.storage
+          .from(STORAGE_BUCKET)
+          .getPublicUrl(objectPath);
+        linkUrl = pubData.publicUrl;
+        if (!notes) {
+          notes = `File diunggah via Telegram: ${downloaded.fileName}`;
+        }
       }
 
       const { error: insertErr } = await supabase.from("materials").insert({
@@ -283,7 +340,7 @@ export async function POST(request: Request) {
           "",
           `📚 <b>MK:</b> ${escapeTelegramHtml(matched.name)}`,
           `📝 <b>Judul:</b> ${escapeTelegramHtml(materialTitle)}`,
-          linkUrl ? `🔗 <b>Link:</b> ${escapeTelegramHtml(linkUrl)}` : "",
+          linkUrl ? `🔗 <b>File/Link:</b> ${escapeTelegramHtml(linkUrl)}` : "",
           notes ? `💬 <b>Catatan:</b> ${escapeTelegramHtml(notes)}` : "",
         ]
           .filter(Boolean)
@@ -293,16 +350,17 @@ export async function POST(request: Request) {
     }
 
     // ------------------------------------------------------------------
-    // /study — Multimodal AI Study Buddy (Foto Papan Tulis / Screenshot / Teks)
+    // /study — Multimodal AI Study Buddy (PPTX, PDF, Foto, atau Teks)
     // ------------------------------------------------------------------
     if (/^\/study(?:@\w+)?\b/i.test(rawText)) {
       const content = stripCommand(rawText, "study");
 
-      if (!hasPhoto && !content) {
+      if (!hasPhoto && !hasDocument && !content) {
         await sendTelegramMessage(
           chatId,
           [
             "⚠️ Kirim materi untuk diolah Study Buddy AI:",
+            "• File <b>PPTX / PDF</b> dengan caption <code>/study Judul Topik</code>",
             "• Foto papan tulis/screenshot dengan caption <code>/study Judul Topik</code>",
             "• Atau teks panjang: <code>/study [materi kuliah...]</code>",
           ].join("\n")
@@ -315,19 +373,63 @@ export async function POST(request: Request) {
         "☁️ <b>Sedang memproses materi dengan Gemini AI...</b>\nTunggu sebentar ya, ringkasan, flashcard, dan mini quiz sedang dibuat!"
       );
 
-      let imageBuffer: Buffer | undefined;
-      let mimeType: string | undefined;
+      let mediaBuffer: Buffer | undefined;
+      let mediaMimeType: string | undefined;
       let titleHint = "";
       let textContent = "";
+      let sourceType: "text" | "image" | "ppt" | "pdf" = "text";
 
-      if (hasPhoto && message.photo) {
+      if (hasDocument && message.document) {
+        const downloaded = await downloadTelegramFile(
+          message.document.file_id,
+          message.document.file_name,
+          message.document.mime_type
+        );
+        const kind = detectFileKind(downloaded.fileName, downloaded.mimeType);
+
+        if (kind === "ppt") {
+          await sendTelegramMessage(
+            chatId,
+            "⚠️ Format <code>.ppt</code> lama belum bisa dibaca AI. Simpan ulang sebagai <b>.pptx</b> atau <b>.pdf</b> lalu kirim kembali dengan caption <code>/study</code> ya!"
+          );
+          return NextResponse.json({ ok: true });
+        }
+
+        if (kind === "pptx") {
+          const extracted = await extractPptxText(downloaded.buffer);
+          sourceType = "ppt";
+          titleHint = content || downloaded.fileName.replace(/\.pptx$/i, "");
+          textContent = `File PowerPoint: ${downloaded.fileName} (${extracted.slideCount} slide)\n\n${extracted.text}`;
+        } else if (kind === "pdf") {
+          sourceType = "pdf";
+          titleHint = content || downloaded.fileName.replace(/\.pdf$/i, "");
+          mediaBuffer = downloaded.buffer;
+          mediaMimeType = "application/pdf";
+        } else if (kind === "image") {
+          sourceType = "image";
+          titleHint = content || downloaded.fileName.replace(/\.[^/.]+$/, "");
+          mediaBuffer = downloaded.buffer;
+          mediaMimeType = downloaded.mimeType;
+        } else {
+          await sendTelegramMessage(
+            chatId,
+            "⚠️ Format dokumen ini belum didukung Study Buddy AI. Kirim file <b>.pptx</b>, <b>.pdf</b>, gambar, atau teks ya!"
+          );
+          return NextResponse.json({ ok: true });
+        }
+      } else if (hasPhoto && message.photo) {
         const bestPhoto = message.photo[message.photo.length - 1];
         const downloaded = await downloadTelegramFile(bestPhoto.file_id);
-        imageBuffer = downloaded.buffer;
-        mimeType = downloaded.mimeType;
+        sourceType = "image";
+        mediaBuffer = downloaded.buffer;
+        mediaMimeType = downloaded.mimeType;
         titleHint = content || "Catatan Visual Perkuliahan";
       } else {
-        const lines = content.split("\n").map((l) => l.trim()).filter(Boolean);
+        sourceType = "text";
+        const lines = content
+          .split("\n")
+          .map((l) => l.trim())
+          .filter(Boolean);
         if (lines.length > 1 && lines[0].length <= 85) {
           titleHint = lines[0];
           textContent = content;
@@ -339,14 +441,14 @@ export async function POST(request: Request) {
       const pack = await generateStudyPack({
         titleHint: titleHint || undefined,
         textContent: textContent || undefined,
-        imageBuffer,
-        mimeType,
+        imageBuffer: mediaBuffer,
+        mimeType: mediaMimeType,
       });
 
       const supabase = getSupabaseAdmin();
       const { error: insertErr } = await supabase.from("study_sessions").insert({
         title: pack.title,
-        source_type: hasPhoto ? "image" : "text",
+        source_type: sourceType,
         raw_excerpt: (textContent || titleHint).slice(0, 500),
         summary: pack.summary,
         flashcards: pack.flashcards,
@@ -370,10 +472,10 @@ export async function POST(request: Request) {
       return NextResponse.json({ ok: true });
     }
 
-    // Jika mengirim foto tanpa /study atau teks umum, beri panduan ramah
+    // Jika mengirim pesan umum, beri panduan ramah
     await sendTelegramMessage(
       chatId,
-      "Halo! Ketik <code>/help</code> untuk melihat cara simpan <code>/materi</code> ke Tab 2 atau olah <code>/study</code> ke Tab 3 Study Buddy."
+      "Halo! Ketik <code>/help</code> untuk melihat cara simpan <code>/materi</code> (link/PPT/PDF) ke Tab 2 atau olah <code>/study</code> (PPTX/PDF/foto/teks) ke Tab 3 Study Buddy."
     );
     return NextResponse.json({ ok: true });
   } catch (error) {

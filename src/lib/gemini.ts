@@ -90,7 +90,7 @@ export async function generateStudyPack(
 
   const systemPrompt = [
     "Kamu adalah Study Buddy AI untuk mahasiswa Indonesia.",
-    "Analisis materi perkuliahan yang diberikan (baik berupa teks panjang, screenshot slide, maupun foto papan tulis).",
+    "Analisis materi perkuliahan yang diberikan (baik berupa teks panjang, slide PowerPoint/PPTX, dokumen PDF, screenshot slide, maupun foto papan tulis).",
     "Hasilkan JSON terstruktur dalam Bahasa Indonesia yang jelas, akurat, ramah dibaca, dan tidak bertele-tele:",
     "- title: judul topik materi yang rapi.",
     "- summary: 5-8 poin inti yang langsung menangkap konsep utama, rumus/definisi penting, dan hubungan antar konsep.",
