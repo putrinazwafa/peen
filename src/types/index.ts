@@ -84,6 +84,12 @@ export interface QuizAttempt {
   created_at: string;
 }
 
+export interface TutorMessage {
+  id: string;
+  role: "user" | "assistant";
+  text: string;
+}
+
 export interface StudySession {
   id: string;
   course_id: string | null;
@@ -94,6 +100,7 @@ export interface StudySession {
   flashcards: FlashcardItem[];
   quiz: QuizQuestion[];
   quiz_attempts?: QuizAttempt[];
+  wrong_questions?: QuizQuestion[];
   created_at: string;
   updated_at: string;
 }

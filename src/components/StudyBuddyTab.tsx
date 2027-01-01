@@ -1,7 +1,8 @@
 "use client";
 
-import React, { useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
+  AlertCircle,
   Award,
   BarChart3,
   BookMarked,
@@ -12,13 +13,17 @@ import {
   ChevronLeft,
   ChevronRight,
   ChevronUp,
+  Clock,
   Cloud,
   FileImage,
   FileText,
   HelpCircle,
   Layers,
   Loader2,
+  MessageCircle,
   Minus,
+  Pause,
+  Play,
   Plus,
   Presentation,
   RefreshCw,
@@ -33,6 +38,7 @@ import {
   X,
   XCircle,
 } from "lucide-react";
+import StudyTutorPanel from "@/components/StudyTutorPanel";
 import { formatShortDate } from "@/lib/date";
 import { uploadFileToStorage } from "@/lib/upload";
 import type { FlashcardItem, QuizAttempt, QuizQuestion, StudySession } from "@/types";
@@ -43,10 +49,13 @@ interface StudyBuddyTabProps {
   onNotify: (message: string, type?: "success" | "error") => void;
 }
 
-type StudyMode = "summary" | "flashcards" | "quiz";
+type StudyMode = "summary" | "flashcards" | "quiz" | "tutor";
 type QuizSize = 5 | 10 | 25;
+type QuizPlayStyle = "practice" | "exam";
+type ExamState = "setup" | "running" | "finished";
 
 const QUIZ_SIZES: QuizSize[] = [5, 10, 25];
+const TIMER_PRESETS = [5, 10, 15, 20, 30];
 
 function getSourceBadge(sourceType: StudySession["source_type"]) {
   switch (sourceType) {
@@ -63,6 +72,14 @@ function getSourceBadge(sourceType: StudySession["source_type"]) {
   }
 }
 
+function normalizeQuestionText(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 function shuffleArray<T>(items: T[]): T[] {
   const arr = [...items];
   for (let i = arr.length - 1; i > 0; i--) {
@@ -70,6 +87,13 @@ function shuffleArray<T>(items: T[]): T[] {
     [arr[i], arr[j]] = [arr[j], arr[i]];
   }
   return arr;
+}
+
+function formatTimerMMSS(totalSeconds: number): string {
+  const safe = Math.max(0, totalSeconds);
+  const mins = Math.floor(safe / 60);
+  const secs = safe % 60;
+  return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
 }
 
 function loadSeenIds(sessionId: string): string[] {
@@ -123,7 +147,7 @@ function evaluateGrade(percentage: number): {
     return {
       grade: "Cukup (C)",
       shortLabel: "Cukup",
-      feedback: "Mulai paham, coba latih Flashcard lalu klik Ganti Soal untuk latihan ulang.",
+      feedback: "Mulai paham, coba latih Flashcard atau Bank Soal Salah lalu ulangi lagi.",
       badgeClass: "bg-amber-100 text-amber-800 border-amber-200",
       barClass: "bg-amber-400",
     };
@@ -131,7 +155,7 @@ function evaluateGrade(percentage: number): {
   return {
     grade: "Masih Kurang (D)",
     shortLabel: "Masih Kurang",
-    feedback: "Yuk baca kembali Ringkasan Inti & ulangi Flashcard sebelum kuis lagi!",
+    feedback: "Yuk baca kembali Ringkasan Inti, tanya Tutor AI, dan latih Bank Soal Salah!",
     badgeClass: "bg-rose-100 text-rose-800 border-rose-200",
     barClass: "bg-rose-500",
   };
@@ -152,8 +176,10 @@ export default function StudyBuddyTab({
   const [onlyUnmastered, setOnlyUnmastered] = useState(false);
   const [savingMastery, setSavingMastery] = useState(false);
 
-  // Quiz state (5 / 10 / 25 soal + anti-pengulangan lintas ronde & lintas refresh)
+  // Quiz state (5 / 10 / 25 soal + Error Bank + Exam Simulation Timer)
   const [quizSize, setQuizSize] = useState<QuizSize>(5);
+  const [quizPlayStyle, setQuizPlayStyle] = useState<QuizPlayStyle>("practice");
+  const [reviewingWrongOnly, setReviewingWrongOnly] = useState(false);
   const [activeQuestions, setActiveQuestions] = useState<QuizQuestion[]>([]);
   const [selectedAnswers, setSelectedAnswers] = useState<Record<string, number>>({});
   const [roundNumber, setRoundNumber] = useState(1);
@@ -161,6 +187,12 @@ export default function StudyBuddyTab({
   const [savingAttempt, setSavingAttempt] = useState(false);
   const [regeneratingQuiz, setRegeneratingQuiz] = useState(false);
   const [regenLabel, setRegenLabel] = useState("Membuat soal baru...");
+
+  // Exam timer state (durasi bebas dipilih user!)
+  const [examMinutes, setExamMinutes] = useState<number>(10);
+  const [examState, setExamState] = useState<ExamState>("setup");
+  const [examPaused, setExamPaused] = useState(false);
+  const [secondsLeft, setSecondsLeft] = useState<number>(600);
 
   // Web AI generator modal state
   const [createOpen, setCreateOpen] = useState(false);
@@ -175,18 +207,180 @@ export default function StudyBuddyTab({
     [studySessions, expandedSessionId]
   );
 
-  function activateQuestionBatch(sessionId: string, batch: QuizQuestion[]) {
+  // Countdown tick untuk Mode Ujian
+  useEffect(() => {
+    if (quizPlayStyle !== "exam" || examState !== "running" || examPaused) {
+      return;
+    }
+    const timer = window.setInterval(() => {
+      setSecondsLeft((prev) => (prev > 0 ? prev - 1 : 0));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [quizPlayStyle, examState, examPaused]);
+
+  function activateQuestionBatch(sessionId: string, batch: QuizQuestion[], markSeen = true) {
     setActiveQuestions(batch);
     setSelectedAnswers({});
     setRoundNumber((r) => r + 1);
-    const prevSeen = loadSeenIds(sessionId);
-    persistSeenIds(sessionId, [...prevSeen, ...batch.map((q) => q.id)]);
+    if (quizPlayStyle === "exam") {
+      setExamState("setup");
+      setExamPaused(false);
+    }
+    if (markSeen) {
+      const prevSeen = loadSeenIds(sessionId);
+      persistSeenIds(sessionId, [...prevSeen, ...batch.map((q) => q.id)]);
+    }
   }
 
   /**
-   * Memanggil Gemini AI untuk membuat tepat `count` (5, 10, atau 25) soal BARU
-   * yang 100% berbeda dari seluruh soal sebelumnya.
+   * Simpan perubahan Bank Soal Salah (tambah yang salah, hapus yang berhasil dijawab benar)
    */
+  const syncWrongQuestions = useCallback(
+    async (
+      session: StudySession,
+      toAdd: QuizQuestion[],
+      toRemove: QuizQuestion[],
+      notifyMastered = false
+    ) => {
+      const currentWrong = Array.isArray(session.wrong_questions)
+        ? session.wrong_questions
+        : [];
+      const removeKeys = new Set(toRemove.map((q) => normalizeQuestionText(q.question)));
+
+      const nextList: QuizQuestion[] = [];
+      const seenKeys = new Set<string>();
+      let removedCount = 0;
+
+      for (const q of currentWrong) {
+        const key = normalizeQuestionText(q.question);
+        if (removeKeys.has(key)) {
+          removedCount++;
+          continue;
+        }
+        if (!seenKeys.has(key)) {
+          seenKeys.add(key);
+          nextList.push(q);
+        }
+      }
+
+      let addedCount = 0;
+      for (const q of toAdd) {
+        const key = normalizeQuestionText(q.question);
+        if (key && !seenKeys.has(key)) {
+          seenKeys.add(key);
+          nextList.push(q);
+          addedCount++;
+        }
+      }
+
+      if (addedCount === 0 && removedCount === 0) return;
+
+      try {
+        await fetch(`/api/study-sessions/${session.id}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ wrong_questions: nextList.slice(-40) }),
+        });
+        await onRefresh();
+        if (notifyMastered && removedCount > 0) {
+          onNotify(
+            `Mantap! ${removedCount} soal salah sudah kamu kuasai & dihapus dari Bank Soal Salah!`
+          );
+        }
+      } catch {
+        // Jangan ganggu alur kuis jika sync latar belakang gagal
+      }
+    },
+    [onNotify, onRefresh]
+  );
+
+  const saveQuizAttempt = useCallback(
+    async (session: StudySession, score: number, total: number, roundKey: string) => {
+      if (savingAttempt || savedRoundKey === roundKey) return;
+      setSavedRoundKey(roundKey);
+      setSavingAttempt(true);
+
+      try {
+        const percentage = total > 0 ? Math.round((score / total) * 100) : 0;
+        const evalInfo = evaluateGrade(percentage);
+        const newAttempt: QuizAttempt = {
+          id: `att-${Date.now()}`,
+          score,
+          total,
+          percentage,
+          grade: evalInfo.grade,
+          created_at: new Date().toISOString(),
+        };
+        const existing = Array.isArray(session.quiz_attempts) ? session.quiz_attempts : [];
+        const updatedAttempts = [...existing, newAttempt].slice(-20);
+
+        const res = await fetch(`/api/study-sessions/${session.id}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ quiz_attempts: updatedAttempts }),
+        });
+        if (!res.ok) {
+          const json = await res.json();
+          throw new Error(json.error || "Gagal menyimpan nilai kuis.");
+        }
+
+        await onRefresh();
+        onNotify(`Nilai ${percentage}% (${evalInfo.shortLabel}) tersimpan ke progres belajar!`);
+      } catch (err) {
+        onNotify(err instanceof Error ? err.message : "Gagal menyimpan penilaian kuis.", "error");
+      } finally {
+        setSavingAttempt(false);
+      }
+    },
+    [onNotify, onRefresh, savedRoundKey, savingAttempt]
+  );
+
+  const finalizeExam = useCallback(
+    async (session: StudySession, timedOut = false) => {
+      if (examState === "finished") return;
+      setExamState("finished");
+      setExamPaused(false);
+
+      const total = activeQuestions.length;
+      if (total === 0) return;
+
+      let correct = 0;
+      const wrongOnes: QuizQuestion[] = [];
+      const correctOnes: QuizQuestion[] = [];
+
+      for (const q of activeQuestions) {
+        const chosen = selectedAnswers[q.id];
+        if (chosen === q.correctIndex) {
+          correct++;
+          correctOnes.push(q);
+        } else {
+          wrongOnes.push(q);
+        }
+      }
+
+      if (timedOut) {
+        onNotify("Waktu ujian habis! Jawaban otomatis dikumpulkan & dinilai.");
+      }
+
+      const roundKey = `${session.id}-exam-r${roundNumber}`;
+      await saveQuizAttempt(session, correct, total, roundKey);
+      await syncWrongQuestions(session, wrongOnes, correctOnes, false);
+    },
+    [activeQuestions, examState, onNotify, roundNumber, saveQuizAttempt, selectedAnswers, syncWrongQuestions]
+  );
+
+  // Auto-submit ketika timer ujian mencapai 00:00
+  useEffect(() => {
+    if (
+      quizPlayStyle === "exam" &&
+      examState === "running" &&
+      secondsLeft === 0 &&
+      activeSession
+    ) {
+      void finalizeExam(activeSession, true);
+    }
+  }, [activeSession, examState, finalizeExam, quizPlayStyle, secondsLeft]);
+
   async function generateFreshBatchFromAI(session: StudySession, count: QuizSize) {
     setRegeneratingQuiz(true);
     setRegenLabel(`Membuat ${count} soal baru (AI)...`);
@@ -214,7 +408,8 @@ export default function StudyBuddyTab({
       const fresh = json.freshQuestions ?? [];
       await onRefresh();
       if (fresh.length > 0) {
-        activateQuestionBatch(session.id, fresh.slice(0, count));
+        setReviewingWrongOnly(false);
+        activateQuestionBatch(session.id, fresh.slice(0, count), true);
       }
       onNotify(`${fresh.length} soal baru (100% berbeda) siap dikerjakan!`);
     } catch (err) {
@@ -224,16 +419,12 @@ export default function StudyBuddyTab({
     }
   }
 
-  /**
-   * Mengambil `targetSize` soal yang BELUM PERNAH dikerjakan dari bank soal.
-   * Jika sisa soal yang belum pernah dilihat kurang dari `targetSize`,
-   * otomatis memanggil Gemini AI agar tidak ada soal yang berulang!
-   */
   async function loadNextNonRepeatingQuestions(
     session: StudySession,
     targetSize: QuizSize,
     forceFreshAI = false
   ) {
+    setReviewingWrongOnly(false);
     if (forceFreshAI) {
       await generateFreshBatchFromAI(session, targetSize);
       return;
@@ -245,18 +436,33 @@ export default function StudyBuddyTab({
 
     if (unseen.length >= targetSize) {
       const picked = unseen.slice(0, targetSize);
-      activateQuestionBatch(session.id, picked);
+      activateQuestionBatch(session.id, picked, true);
       onNotify(`Menampilkan ${picked.length} soal baru yang belum pernah kamu kerjakan!`);
       return;
     }
 
-    // Soal baru di bank sudah habis (atau kurang untuk mode 10/25) -> otomatis buat soal baru via AI!
     await generateFreshBatchFromAI(session, targetSize);
+  }
+
+  function startWrongQuestionsReview(session: StudySession) {
+    const wrongBank = Array.isArray(session.wrong_questions) ? session.wrong_questions : [];
+    if (wrongBank.length === 0) {
+      onNotify("Belum ada soal salah — semua soal sudah aman!");
+      return;
+    }
+    setReviewingWrongOnly(true);
+    setQuizPlayStyle("practice");
+    setExamState("setup");
+    setExamPaused(false);
+    activateQuestionBatch(session.id, shuffleArray(wrongBank), false);
+    onNotify(`Mode Bank Soal Salah: ${wrongBank.length} soal siap kamu perbaiki!`);
   }
 
   function toggleSession(session: StudySession) {
     if (expandedSessionId === session.id) {
       setExpandedSessionId(null);
+      setExamState("setup");
+      setExamPaused(false);
       return;
     }
     setExpandedSessionId(session.id);
@@ -265,15 +471,17 @@ export default function StudyBuddyTab({
     setIsFlipped(false);
     setOnlyUnmastered(false);
     setQuizSize(5);
+    setQuizPlayStyle("practice");
+    setReviewingWrongOnly(false);
+    setExamState("setup");
+    setExamPaused(false);
 
-    // Saat membuka materi, siapkan 5 soal yang belum pernah dilihat (jika ada di bank)
     const bank = session.quiz ?? [];
     const seenSet = new Set(loadSeenIds(session.id));
     const unseen = shuffleArray(bank.filter((q) => !seenSet.has(q.id)));
     if (unseen.length >= 5) {
-      activateQuestionBatch(session.id, unseen.slice(0, 5));
+      activateQuestionBatch(session.id, unseen.slice(0, 5), true);
     } else if (bank.length > 0) {
-      // Tampilkan dulu yang ada (unseen diprioritaskan), lalu tombol Ganti Soal akan otomatis generate baru
       const initial = [...unseen, ...shuffleArray(bank.filter((q) => seenSet.has(q.id)))].slice(
         0,
         Math.min(5, bank.length)
@@ -311,65 +519,42 @@ export default function StudyBuddyTab({
     (acc, q) => acc + (selectedAnswers[q.id] === q.correctIndex ? 1 : 0),
     0
   );
-  const isRoundComplete = displayedQuiz.length > 0 && answeredCount === displayedQuiz.length;
+  const isPracticeComplete =
+    quizPlayStyle === "practice" &&
+    displayedQuiz.length > 0 &&
+    answeredCount === displayedQuiz.length;
+  const isExamFinished = quizPlayStyle === "exam" && examState === "finished";
+  const showFinalScore = isPracticeComplete || isExamFinished;
   const currentPercentage =
     displayedQuiz.length > 0 ? Math.round((correctCount / displayedQuiz.length) * 100) : 0;
 
-  async function saveQuizAttempt(
-    session: StudySession,
-    score: number,
-    total: number,
-    roundKey: string
-  ) {
-    if (savingAttempt || savedRoundKey === roundKey) return;
-    setSavedRoundKey(roundKey);
-    setSavingAttempt(true);
-
-    try {
-      const percentage = total > 0 ? Math.round((score / total) * 100) : 0;
-      const evalInfo = evaluateGrade(percentage);
-      const newAttempt: QuizAttempt = {
-        id: `att-${Date.now()}`,
-        score,
-        total,
-        percentage,
-        grade: evalInfo.grade,
-        created_at: new Date().toISOString(),
-      };
-      const existing = Array.isArray(session.quiz_attempts) ? session.quiz_attempts : [];
-      const updatedAttempts = [...existing, newAttempt].slice(-20);
-
-      const res = await fetch(`/api/study-sessions/${session.id}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ quiz_attempts: updatedAttempts }),
-      });
-      if (!res.ok) {
-        const json = await res.json();
-        throw new Error(json.error || "Gagal menyimpan nilai kuis.");
-      }
-
-      await onRefresh();
-      onNotify(`Nilai kuis ${percentage}% (${evalInfo.shortLabel}) tersimpan ke progres belajar!`);
-    } catch (err) {
-      onNotify(err instanceof Error ? err.message : "Gagal menyimpan penilaian kuis.", "error");
-    } finally {
-      setSavingAttempt(false);
+  function handleSelectOption(session: StudySession, q: QuizQuestion, optionIndex: number) {
+    // Di Mode Ujian: user boleh ganti jawaban bebas selama ujian masih berjalan (tidak langsung dibocorkan)
+    if (quizPlayStyle === "exam") {
+      if (examState !== "running") return;
+      setSelectedAnswers((prev) => ({ ...prev, [q.id]: optionIndex }));
+      return;
     }
-  }
 
-  function handleSelectOption(session: StudySession, questionId: string, optionIndex: number) {
-    if (selectedAnswers[questionId] !== undefined) return;
-    const nextAnswers = { ...selectedAnswers, [questionId]: optionIndex };
+    // Di Mode Latihan: jawaban langsung dikunci, langsung tampilkan benar/salah + pembahasan + update Bank Soal Salah
+    if (selectedAnswers[q.id] !== undefined) return;
+    const nextAnswers = { ...selectedAnswers, [q.id]: optionIndex };
     setSelectedAnswers(nextAnswers);
 
+    const isRight = optionIndex === q.correctIndex;
+    if (isRight) {
+      void syncWrongQuestions(session, [], [q], reviewingWrongOnly);
+    } else {
+      void syncWrongQuestions(session, [q], [], false);
+    }
+
     const nextAnsweredCount = displayedQuiz.reduce(
-      (acc, q) => acc + (nextAnswers[q.id] !== undefined ? 1 : 0),
+      (acc, item) => acc + (nextAnswers[item.id] !== undefined ? 1 : 0),
       0
     );
     if (displayedQuiz.length > 0 && nextAnsweredCount === displayedQuiz.length) {
       const nextCorrect = displayedQuiz.reduce(
-        (acc, q) => acc + (nextAnswers[q.id] === q.correctIndex ? 1 : 0),
+        (acc, item) => acc + (nextAnswers[item.id] === item.correctIndex ? 1 : 0),
         0
       );
       const roundKey = `${session.id}-r${roundNumber}`;
@@ -377,9 +562,29 @@ export default function StudyBuddyTab({
     }
   }
 
+  function handleStartExam() {
+    const safeMinutes = Math.min(120, Math.max(1, Number(examMinutes) || 10));
+    setExamMinutes(safeMinutes);
+    setSecondsLeft(safeMinutes * 60);
+    setSelectedAnswers({});
+    setRoundNumber((r) => r + 1);
+    setExamPaused(false);
+    setExamState("running");
+  }
+
   async function handleSwitchQuizSize(session: StudySession, newSize: QuizSize) {
     setQuizSize(newSize);
     await loadNextNonRepeatingQuestions(session, newSize, false);
+  }
+
+  function handleSwitchPlayStyle(nextStyle: QuizPlayStyle) {
+    setQuizPlayStyle(nextStyle);
+    setSelectedAnswers({});
+    setExamState("setup");
+    setExamPaused(false);
+    if (nextStyle === "exam") {
+      setReviewingWrongOnly(false);
+    }
   }
 
   async function handleSetMastery(cardId: string, mastered: boolean) {
@@ -490,7 +695,7 @@ export default function StudyBuddyTab({
         setExpandedSessionId(created.id);
         setMode("summary");
         setQuizSize(5);
-        activateQuestionBatch(created.id, (created.quiz ?? []).slice(0, 5));
+        activateQuestionBatch(created.id, (created.quiz ?? []).slice(0, 5), true);
       }
       onNotify("Ringkasan, Flashcard, dan Mini Quiz siap dipelajari!");
     } catch (err) {
@@ -517,7 +722,7 @@ export default function StudyBuddyTab({
               Ruang Belajar Interaktif
             </h2>
             <p className="text-sm text-slate-600 mt-0.5">
-              Klik panah pada materi untuk membuka atau menutup Ringkasan, Flashcard 3D, dan Mini Quiz (5, 10, atau 25 soal anti-pengulangan).
+              Ringkasan, Flashcard 3D, Mini Quiz (Mode Latihan / Mode Ujian + Timer + Bank Soal Salah), dan Tanya Tutor AI per materi.
             </p>
           </div>
 
@@ -581,6 +786,9 @@ export default function StudyBuddyTab({
             const doneCards = (session.flashcards ?? []).filter((c) => c.mastered).length;
             const totalSummary = session.summary?.length ?? 0;
             const totalQuizBank = session.quiz?.length ?? 0;
+            const wrongList = Array.isArray(session.wrong_questions)
+              ? session.wrong_questions
+              : [];
             const attempts = Array.isArray(session.quiz_attempts) ? session.quiz_attempts : [];
             const bestScore =
               attempts.length > 0 ? Math.max(...attempts.map((a) => a.percentage)) : null;
@@ -647,6 +855,12 @@ export default function StudyBuddyTab({
                           Nilai terbaik: {bestScore}%
                         </span>
                       )}
+                      {wrongList.length > 0 && (
+                        <span className="inline-flex items-center gap-1 font-bold px-2.5 py-0.5 rounded-full bg-rose-50 text-rose-700 border border-rose-200">
+                          <AlertCircle className="w-3 h-3" />
+                          {wrongList.length} soal perlu diulang
+                        </span>
+                      )}
                     </div>
 
                     <h3 className="font-display text-lg sm:text-xl font-bold text-slate-900 mt-1.5 leading-snug">
@@ -691,17 +905,18 @@ export default function StudyBuddyTab({
                   </div>
                 </div>
 
-                {/* Isi 3 mode belajar (hanya tampil saat dibuka!) */}
+                {/* Isi 4 mode belajar (hanya tampil saat dibuka!) */}
                 {isOpen && (
                   <div className="p-5 sm:p-7">
-                    {/* Switcher 3 Mode Interaktif */}
+                    {/* Switcher 4 Mode Interaktif */}
                     <div className="flex flex-wrap items-center justify-between gap-3 pb-5 border-b border-sky-100">
-                      <div className="inline-flex rounded-2xl bg-sky-50 p-1 border border-sky-200/80">
+                      <div className="inline-flex flex-wrap rounded-2xl bg-sky-50 p-1 border border-sky-200/80 gap-1">
                         {(
                           [
                             { id: "summary", label: "Ringkasan", icon: BookMarked },
                             { id: "flashcards", label: "Flashcard", icon: Layers },
                             { id: "quiz", label: "Mini Quiz", icon: HelpCircle },
+                            { id: "tutor", label: "Tanya Tutor", icon: MessageCircle },
                           ] as const
                         ).map((tab) => {
                           const Icon = tab.icon;
@@ -933,92 +1148,294 @@ export default function StudyBuddyTab({
                       </div>
                     )}
 
-                    {/* MODE 3: MINI QUIZ (5 / 10 / 25 SOAL + ANTI-PENGULANGAN + PENILAIAN) */}
+                    {/* MODE 3: MINI QUIZ (LATIHAN / UJIAN + TIMER + BANK SOAL SALAH) */}
                     {mode === "quiz" && (
                       <div className="mt-6 space-y-5">
-                        {/* Kontrol Jumlah Soal (5 / 10 / 25) + Tombol Ganti Soal Anti-Pengulangan */}
-                        <div className="rounded-2xl border border-sky-200 bg-sky-50/70 p-4 flex flex-col md:flex-row md:items-center justify-between gap-3">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="text-xs font-bold uppercase tracking-wider text-sky-800 mr-1">
-                              Jumlah Soal:
-                            </span>
-                            <div className="inline-flex rounded-xl bg-white p-1 border border-sky-200">
-                              {QUIZ_SIZES.map((sz) => (
-                                <button
-                                  key={sz}
-                                  type="button"
-                                  disabled={regeneratingQuiz}
-                                  onClick={() => void handleSwitchQuizSize(session, sz)}
-                                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition ${
-                                    quizSize === sz
-                                      ? "bg-sky-500 text-white shadow-sm"
-                                      : "text-slate-600 hover:text-sky-700"
-                                  }`}
-                                >
-                                  {sz} Soal
-                                </button>
-                              ))}
-                            </div>
-                            <span className="text-xs text-slate-500">
-                              (Bank: {totalQuizBank} soal)
-                            </span>
-                          </div>
-
-                          <div className="flex flex-wrap items-center gap-2">
+                        {/* Baris 1: Switch Mode Latihan vs Mode Ujian + Bank Soal Salah */}
+                        <div className="flex flex-wrap items-center justify-between gap-3">
+                          <div className="inline-flex rounded-2xl bg-sky-50 p-1 border border-sky-200">
                             <button
                               type="button"
                               disabled={regeneratingQuiz}
+                              onClick={() => handleSwitchPlayStyle("practice")}
+                              className={`px-3.5 py-2 rounded-xl text-xs font-bold transition ${
+                                quizPlayStyle === "practice" && !reviewingWrongOnly
+                                  ? "bg-white text-sky-700 shadow-sm"
+                                  : "text-slate-600 hover:text-sky-700"
+                              }`}
+                            >
+                              📝 Mode Latihan
+                            </button>
+                            <button
+                              type="button"
+                              disabled={regeneratingQuiz}
+                              onClick={() => handleSwitchPlayStyle("exam")}
+                              className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold transition ${
+                                quizPlayStyle === "exam"
+                                  ? "bg-gradient-to-r from-sky-500 to-blue-500 text-white shadow-sm"
+                                  : "text-slate-600 hover:text-sky-700"
+                              }`}
+                            >
+                              <Clock className="w-3.5 h-3.5" />
+                              Mode Ujian (Timer)
+                            </button>
+                          </div>
+
+                          {/* Tombol Bank Soal Salah */}
+                          {reviewingWrongOnly ? (
+                            <button
+                              type="button"
                               onClick={() =>
                                 void loadNextNonRepeatingQuestions(session, quizSize, false)
                               }
-                              className="inline-flex items-center gap-1.5 rounded-xl bg-white border border-sky-300 hover:bg-sky-100 disabled:opacity-50 text-sky-800 text-xs font-bold px-3.5 py-2 transition"
+                              className="inline-flex items-center gap-1.5 rounded-xl bg-white border border-sky-300 hover:bg-sky-50 text-sky-700 text-xs font-bold px-3.5 py-2 transition"
                             >
-                              {regeneratingQuiz ? (
-                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                              ) : (
-                                <Shuffle className="w-3.5 h-3.5" />
-                              )}
-                              Ganti Soal (Tanpa Ulang)
+                              ← Kembali ke Kuis Biasa
                             </button>
-
-                            <button
-                              type="button"
-                              disabled={regeneratingQuiz}
-                              onClick={() =>
-                                void loadNextNonRepeatingQuestions(session, quizSize, true)
-                              }
-                              className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-sky-500 to-blue-500 hover:from-sky-600 hover:to-blue-600 disabled:opacity-50 text-white text-xs font-bold px-3.5 py-2 shadow-sm transition"
-                            >
-                              {regeneratingQuiz ? (
-                                <>
-                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                                  {regenLabel}
-                                </>
-                              ) : (
-                                <>
-                                  <RefreshCw className="w-3.5 h-3.5" />
-                                  Buat {quizSize} Soal Baru (AI)
-                                </>
-                              )}
-                            </button>
-                          </div>
+                          ) : (
+                            wrongList.length > 0 && (
+                              <button
+                                type="button"
+                                disabled={regeneratingQuiz}
+                                onClick={() => startWrongQuestionsReview(session)}
+                                className="inline-flex items-center gap-1.5 rounded-xl bg-rose-50 border border-rose-200 hover:bg-rose-100 text-rose-700 text-xs font-bold px-3.5 py-2 transition"
+                              >
+                                <AlertCircle className="w-3.5 h-3.5" />
+                                Latih Soal Salah ({wrongList.length})
+                              </button>
+                            )
+                          )}
                         </div>
 
-                        {/* Loading indicator saat AI sedang membuat soal baru (5 / 10 / 25 soal) */}
+                        {/* Banner saat sedang di Mode Bank Soal Salah */}
+                        {reviewingWrongOnly && (
+                          <div className="rounded-2xl border border-rose-200 bg-rose-50/80 px-4 py-3 text-xs sm:text-sm text-rose-900 flex items-center gap-2.5">
+                            <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+                            <span>
+                              <strong>Bank Soal Salah ({displayedQuiz.length} soal):</strong>{" "}
+                              Jawab benar untuk menghapus soal dari daftar kesalahan secara otomatis!
+                            </span>
+                          </div>
+                        )}
+
+                        {/* Baris 2: Kontrol Jumlah Soal (5 / 10 / 25) + Ganti Soal */}
+                        {!reviewingWrongOnly && (
+                          <div className="rounded-2xl border border-sky-200 bg-sky-50/70 p-4 flex flex-col md:flex-row md:items-center justify-between gap-3">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="text-xs font-bold uppercase tracking-wider text-sky-800 mr-1">
+                                Jumlah Soal:
+                              </span>
+                              <div className="inline-flex rounded-xl bg-white p-1 border border-sky-200">
+                                {QUIZ_SIZES.map((sz) => (
+                                  <button
+                                    key={sz}
+                                    type="button"
+                                    disabled={regeneratingQuiz || examState === "running"}
+                                    onClick={() => void handleSwitchQuizSize(session, sz)}
+                                    className={`px-3 py-1.5 rounded-lg text-xs font-bold transition disabled:opacity-50 ${
+                                      quizSize === sz
+                                        ? "bg-sky-500 text-white shadow-sm"
+                                        : "text-slate-600 hover:text-sky-700"
+                                    }`}
+                                  >
+                                    {sz} Soal
+                                  </button>
+                                ))}
+                              </div>
+                              <span className="text-xs text-slate-500">
+                                (Bank: {totalQuizBank} soal)
+                              </span>
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-2">
+                              <button
+                                type="button"
+                                disabled={regeneratingQuiz || examState === "running"}
+                                onClick={() =>
+                                  void loadNextNonRepeatingQuestions(session, quizSize, false)
+                                }
+                                className="inline-flex items-center gap-1.5 rounded-xl bg-white border border-sky-300 hover:bg-sky-100 disabled:opacity-50 text-sky-800 text-xs font-bold px-3.5 py-2 transition"
+                              >
+                                {regeneratingQuiz ? (
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                ) : (
+                                  <Shuffle className="w-3.5 h-3.5" />
+                                )}
+                                Ganti Soal (Tanpa Ulang)
+                              </button>
+
+                              <button
+                                type="button"
+                                disabled={regeneratingQuiz || examState === "running"}
+                                onClick={() =>
+                                  void loadNextNonRepeatingQuestions(session, quizSize, true)
+                                }
+                                className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-sky-500 to-blue-500 hover:from-sky-600 hover:to-blue-600 disabled:opacity-50 text-white text-xs font-bold px-3.5 py-2 shadow-sm transition"
+                              >
+                                {regeneratingQuiz ? (
+                                  <>
+                                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                    {regenLabel}
+                                  </>
+                                ) : (
+                                  <>
+                                    <RefreshCw className="w-3.5 h-3.5" />
+                                    Buat {quizSize} Soal Baru (AI)
+                                  </>
+                                )}
+                              </button>
+                            </div>
+                          </div>
+                        )}
+
+                        {/* Loading indicator AI */}
                         {regeneratingQuiz && (
                           <div className="rounded-2xl border border-sky-200 bg-sky-50 p-5 flex items-center gap-3 text-sky-900">
                             <Loader2 className="w-5 h-5 animate-spin text-sky-600 shrink-0" />
                             <div className="text-xs sm:text-sm">
                               <p className="font-bold">{regenLabel}</p>
                               <p className="text-sky-700/80">
-                                Gemini AI sedang menyusun soal-soal baru yang berbeda dari seluruh soal sebelumnya...
+                                Gemini AI sedang menyusun soal-soal baru yang sesuai materi & berbeda dari sebelumnya...
                               </p>
                             </div>
                           </div>
                         )}
 
-                        {/* Panel Penilaian & Perkembangan Belajar */}
-                        {attempts.length > 0 && (
+                        {/* Panel Setup Timer untuk Mode Ujian */}
+                        {quizPlayStyle === "exam" && examState === "setup" && !regeneratingQuiz && (
+                          <div className="rounded-3xl border-2 border-sky-200 bg-gradient-to-br from-sky-50/90 via-white to-blue-50/80 p-6 space-y-5 text-center">
+                            <div className="inline-flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-sky-700 bg-sky-100 px-3 py-1 rounded-full">
+                              <Clock className="w-3.5 h-3.5" />
+                              Simulasi Ujian • Timer Pilihan Sendiri
+                            </div>
+
+                            <div>
+                              <h4 className="font-display text-xl font-bold text-slate-900">
+                                Atur Durasi Ujianmu ({displayedQuiz.length} Soal)
+                              </h4>
+                              <p className="text-xs sm:text-sm text-slate-600 mt-1">
+                                Pembahasan & nilai disembunyikan selama ujian berlangsung, lalu tampil lengkap setelah dikumpulkan atau waktu habis.
+                              </p>
+                            </div>
+
+                            {/* Preset cepat + input bebas */}
+                            <div className="flex flex-wrap items-center justify-center gap-2">
+                              {TIMER_PRESETS.map((m) => (
+                                <button
+                                  key={m}
+                                  type="button"
+                                  onClick={() => setExamMinutes(m)}
+                                  className={`px-3.5 py-2 rounded-xl text-xs font-bold border transition ${
+                                    examMinutes === m
+                                      ? "bg-sky-500 text-white border-sky-500 shadow-sm"
+                                      : "bg-white text-slate-700 border-sky-200 hover:border-sky-400"
+                                  }`}
+                                >
+                                  {m} menit
+                                </button>
+                              ))}
+
+                              <div className="inline-flex items-center gap-1.5 rounded-xl bg-white border border-sky-300 px-3 py-1.5">
+                                <span className="text-xs font-semibold text-slate-500">
+                                  Atau isi:
+                                </span>
+                                <input
+                                  type="number"
+                                  min={1}
+                                  max={120}
+                                  value={examMinutes}
+                                  onChange={(e) =>
+                                    setExamMinutes(
+                                      Math.min(120, Math.max(1, Number(e.target.value) || 1))
+                                    )
+                                  }
+                                  className="w-14 text-center text-sm font-bold text-sky-800 focus:outline-none"
+                                />
+                                <span className="text-xs font-semibold text-slate-500">mnt</span>
+                              </div>
+                            </div>
+
+                            <button
+                              type="button"
+                              disabled={displayedQuiz.length === 0}
+                              onClick={handleStartExam}
+                              className="inline-flex items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-sky-500 to-blue-600 hover:from-sky-600 hover:to-blue-700 disabled:opacity-50 text-white font-bold text-sm px-6 py-3 shadow-md transition"
+                            >
+                              <Play className="w-4 h-4 fill-current" />
+                              Mulai Ujian ({examMinutes} menit • {displayedQuiz.length} soal)
+                            </button>
+                          </div>
+                        )}
+
+                        {/* Live Timer Bar saat Ujian Berjalan */}
+                        {quizPlayStyle === "exam" && examState === "running" && (
+                          <div
+                            className={`sticky top-20 z-20 rounded-2xl border-2 p-4 flex flex-wrap items-center justify-between gap-3 shadow-md backdrop-blur-md ${
+                              secondsLeft <= 60
+                                ? "border-rose-400 bg-rose-50/95 text-rose-900"
+                                : secondsLeft <= 120
+                                ? "border-amber-400 bg-amber-50/95 text-amber-900"
+                                : "border-sky-300 bg-white/95 text-slate-900"
+                            }`}
+                          >
+                            <div className="flex items-center gap-3">
+                              <div
+                                className={`px-3.5 py-2 rounded-xl font-mono text-lg font-extrabold flex items-center gap-2 ${
+                                  secondsLeft <= 60
+                                    ? "bg-rose-600 text-white animate-pulse"
+                                    : secondsLeft <= 120
+                                    ? "bg-amber-500 text-white"
+                                    : "bg-sky-500 text-white"
+                                }`}
+                              >
+                                <Clock className="w-4 h-4" />
+                                {formatTimerMMSS(secondsLeft)}
+                              </div>
+                              <div className="text-xs sm:text-sm">
+                                <p className="font-bold">
+                                  Mode Ujian {examPaused ? "(Dijeda)" : "Berjalan"}
+                                </p>
+                                <p className="text-slate-600">
+                                  Terjawab:{" "}
+                                  <strong>
+                                    {answeredCount} / {displayedQuiz.length}
+                                  </strong>
+                                </p>
+                              </div>
+                            </div>
+
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => setExamPaused((p) => !p)}
+                                className="inline-flex items-center gap-1.5 rounded-xl bg-white border border-slate-300 hover:bg-slate-50 text-slate-700 text-xs font-bold px-3 py-2 transition"
+                              >
+                                {examPaused ? (
+                                  <>
+                                    <Play className="w-3.5 h-3.5" />
+                                    Lanjut
+                                  </>
+                                ) : (
+                                  <>
+                                    <Pause className="w-3.5 h-3.5" />
+                                    Jeda
+                                  </>
+                                )}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void finalizeExam(session, false)}
+                                className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white text-xs font-bold px-4 py-2 shadow-sm transition"
+                              >
+                                <CheckCircle2 className="w-3.5 h-3.5" />
+                                Selesai &amp; Nilai
+                              </button>
+                            </div>
+                          </div>
+                        )}
+
+                        {/* Panel Penilaian & Perkembangan Belajar (sembunyikan saat ujian masih jalan) */}
+                        {attempts.length > 0 && !(quizPlayStyle === "exam" && examState === "running") && (
                           <div className="rounded-2xl border border-sky-200/90 bg-gradient-to-br from-white via-sky-50/40 to-blue-50/50 p-4 sm:p-5 space-y-4">
                             <div className="flex flex-wrap items-center justify-between gap-2">
                               <div className="flex items-center gap-2">
@@ -1058,7 +1475,6 @@ export default function StudyBuddyTab({
                               )}
                             </div>
 
-                            {/* 3 Metrik Ringkas */}
                             <div className="grid grid-cols-3 gap-2.5">
                               <div className="rounded-xl bg-white border border-sky-100 p-3 text-center">
                                 <p className="text-[11px] font-semibold text-slate-500">
@@ -1086,7 +1502,6 @@ export default function StudyBuddyTab({
                               </div>
                             </div>
 
-                            {/* Grafik Batang Mini Perkembangan */}
                             <div>
                               <p className="text-[11px] font-semibold text-slate-500 mb-2">
                                 Tren Nilai Percobaan Terakhir:
@@ -1126,144 +1541,189 @@ export default function StudyBuddyTab({
                           </div>
                         )}
 
-                        {/* Live Score & Evaluasi Ronde Saat Ini */}
-                        <div
-                          className={`rounded-2xl border p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
-                            isRoundComplete
-                              ? "border-sky-300 bg-gradient-to-r from-sky-50 via-white to-blue-50"
-                              : "border-sky-200 bg-white"
-                          }`}
-                        >
-                          <div>
-                            <p className="text-xs font-bold uppercase tracking-wider text-sky-700">
-                              Skor Sesi Ini ({answeredCount}/{displayedQuiz.length} terjawab)
-                            </p>
-                            <div className="flex flex-wrap items-center gap-2 mt-0.5">
-                              <p className="font-display text-xl font-bold text-slate-900">
-                                {correctCount} / {displayedQuiz.length} Benar ({currentPercentage}%)
+                        {/* Live Score / Hasil Akhir (tampil di Mode Latihan, atau setelah Mode Ujian selesai) */}
+                        {(quizPlayStyle === "practice" || isExamFinished) && (
+                          <div
+                            className={`rounded-2xl border p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                              showFinalScore
+                                ? "border-sky-300 bg-gradient-to-r from-sky-50 via-white to-blue-50"
+                                : "border-sky-200 bg-white"
+                            }`}
+                          >
+                            <div>
+                              <p className="text-xs font-bold uppercase tracking-wider text-sky-700">
+                                {isExamFinished
+                                  ? "Hasil Simulasi Ujian"
+                                  : `Skor Sesi Ini (${answeredCount}/${displayedQuiz.length} terjawab)`}
                               </p>
-                              {isRoundComplete && (
-                                <span
-                                  className={`text-xs font-bold px-2.5 py-0.5 rounded-full border ${
-                                    evaluateGrade(currentPercentage).badgeClass
-                                  }`}
-                                >
-                                  {evaluateGrade(currentPercentage).grade}
-                                </span>
+                              <div className="flex flex-wrap items-center gap-2 mt-0.5">
+                                <p className="font-display text-xl font-bold text-slate-900">
+                                  {correctCount} / {displayedQuiz.length} Benar ({currentPercentage}%)
+                                </p>
+                                {showFinalScore && (
+                                  <span
+                                    className={`text-xs font-bold px-2.5 py-0.5 rounded-full border ${
+                                      evaluateGrade(currentPercentage).badgeClass
+                                    }`}
+                                  >
+                                    {evaluateGrade(currentPercentage).grade}
+                                  </span>
+                                )}
+                              </div>
+                              {showFinalScore && (
+                                <p className="text-xs sm:text-sm text-slate-600 mt-1">
+                                  {evaluateGrade(currentPercentage).feedback}
+                                </p>
                               )}
                             </div>
-                            {isRoundComplete && (
-                              <p className="text-xs sm:text-sm text-slate-600 mt-1">
-                                {evaluateGrade(currentPercentage).feedback}
-                              </p>
+
+                            {(answeredCount > 0 || isExamFinished) && (
+                              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                                <button
+                                  type="button"
+                                  disabled={regeneratingQuiz}
+                                  onClick={() =>
+                                    void loadNextNonRepeatingQuestions(session, quizSize, false)
+                                  }
+                                  className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-sky-500 hover:bg-sky-600 disabled:opacity-50 text-white text-xs font-bold px-4 py-2.5 transition"
+                                >
+                                  <Shuffle className="w-3.5 h-3.5" />
+                                  {isExamFinished
+                                    ? `Ujian Lagi (${quizSize} Soal Baru)`
+                                    : `Latihan Lagi (${quizSize} Soal Baru)`}
+                                </button>
+                              </div>
                             )}
                           </div>
+                        )}
 
-                          {answeredCount > 0 && (
-                            <button
-                              type="button"
-                              disabled={regeneratingQuiz}
-                              onClick={() =>
-                                void loadNextNonRepeatingQuestions(session, quizSize, false)
-                              }
-                              className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-sky-500 hover:bg-sky-600 disabled:opacity-50 text-white text-xs font-bold px-4 py-2.5 transition shrink-0"
-                            >
-                              <Shuffle className="w-3.5 h-3.5" />
-                              {isRoundComplete
-                                ? `Latihan Lagi (${quizSize} Soal Baru)`
-                                : "Ganti Soal Baru"}
-                            </button>
-                          )}
-                        </div>
+                        {/* Daftar Soal Pilihan Ganda (disembunyikan saat Mode Ujian masih di layar setup) */}
+                        {!(quizPlayStyle === "exam" && examState === "setup") && (
+                          <>
+                            {displayedQuiz.length === 0 ? (
+                              <p className="text-sm text-slate-500">
+                                Belum ada soal kuis untuk materi ini. Klik{" "}
+                                <strong>Buat {quizSize} Soal Baru (AI)</strong>.
+                              </p>
+                            ) : (
+                              <div className="space-y-4">
+                                {displayedQuiz.map((q, qIdx) => {
+                                  const chosen = selectedAnswers[q.id];
+                                  const isAnswered = chosen !== undefined;
+                                  const revealResult =
+                                    (quizPlayStyle === "practice" && isAnswered) ||
+                                    isExamFinished;
+                                  const isCorrect = chosen === q.correctIndex;
 
-                        {/* Daftar Soal Pilihan Ganda */}
-                        {displayedQuiz.length === 0 ? (
-                          <p className="text-sm text-slate-500">
-                            Belum ada soal kuis untuk materi ini. Klik{" "}
-                            <strong>Buat {quizSize} Soal Baru (AI)</strong>.
-                          </p>
-                        ) : (
-                          <div className="space-y-4">
-                            {displayedQuiz.map((q, qIdx) => {
-                              const chosen = selectedAnswers[q.id];
-                              const isAnswered = chosen !== undefined;
-                              const isCorrect = chosen === q.correctIndex;
-
-                              return (
-                                <div
-                                  key={q.id}
-                                  className="rounded-2xl border border-sky-100 bg-white p-5 space-y-3.5 shadow-sm"
-                                >
-                                  <p className="font-bold text-slate-900 text-sm sm:text-base leading-relaxed whitespace-pre-line">
-                                    {qIdx + 1}. {q.question}
-                                  </p>
-
-                                  <div className="grid grid-cols-1 gap-2">
-                                    {q.options.map((opt, optIdx) => {
-                                      const letter = String.fromCharCode(65 + optIdx);
-                                      let optionStyle =
-                                        "border-slate-200 bg-white hover:border-sky-400 hover:bg-sky-50/50 text-slate-700";
-
-                                      if (isAnswered) {
-                                        if (optIdx === q.correctIndex) {
-                                          optionStyle =
-                                            "border-emerald-400 bg-emerald-50 text-emerald-900 font-semibold";
-                                        } else if (optIdx === chosen && !isCorrect) {
-                                          optionStyle =
-                                            "border-rose-400 bg-rose-50 text-rose-900";
-                                        } else {
-                                          optionStyle =
-                                            "border-slate-100 bg-slate-50/60 text-slate-400";
-                                        }
-                                      }
-
-                                      return (
-                                        <button
-                                          key={optIdx}
-                                          type="button"
-                                          disabled={isAnswered}
-                                          onClick={() =>
-                                            handleSelectOption(session, q.id, optIdx)
-                                          }
-                                          className={`w-full text-left rounded-xl border px-3.5 py-2.5 text-sm flex items-center justify-between gap-2 transition ${optionStyle}`}
-                                        >
-                                          <span>
-                                            <strong className="mr-2">{letter}.</strong>
-                                            {opt}
-                                          </span>
-                                          {isAnswered && optIdx === q.correctIndex && (
-                                            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                                          )}
-                                          {isAnswered && optIdx === chosen && !isCorrect && (
-                                            <XCircle className="w-4 h-4 text-rose-600 shrink-0" />
-                                          )}
-                                        </button>
-                                      );
-                                    })}
-                                  </div>
-
-                                  {isAnswered && (
+                                  return (
                                     <div
-                                      className={`rounded-xl p-3.5 text-xs sm:text-sm leading-relaxed ${
-                                        isCorrect
-                                          ? "bg-emerald-50 border border-emerald-200 text-emerald-900"
-                                          : "bg-sky-50 border border-sky-200 text-slate-800"
-                                      }`}
+                                      key={q.id}
+                                      className="rounded-2xl border border-sky-100 bg-white p-5 space-y-3.5 shadow-sm"
                                     >
-                                      <p className="font-bold mb-1">
-                                        {isCorrect
-                                          ? "✅ Jawaban Tepat!"
-                                          : "💡 Penjelasan Jawaban Benar:"}
+                                      <p className="font-bold text-slate-900 text-sm sm:text-base leading-relaxed whitespace-pre-line">
+                                        {qIdx + 1}. {q.question}
                                       </p>
-                                      <p>{q.explanation}</p>
+
+                                      <div className="grid grid-cols-1 gap-2">
+                                        {q.options.map((opt, optIdx) => {
+                                          const letter = String.fromCharCode(65 + optIdx);
+                                          let optionStyle =
+                                            "border-slate-200 bg-white hover:border-sky-400 hover:bg-sky-50/50 text-slate-700";
+
+                                          if (revealResult) {
+                                            if (optIdx === q.correctIndex) {
+                                              optionStyle =
+                                                "border-emerald-400 bg-emerald-50 text-emerald-900 font-semibold";
+                                            } else if (optIdx === chosen && !isCorrect) {
+                                              optionStyle =
+                                                "border-rose-400 bg-rose-50 text-rose-900";
+                                            } else {
+                                              optionStyle =
+                                                "border-slate-100 bg-slate-50/60 text-slate-400";
+                                            }
+                                          } else if (optIdx === chosen) {
+                                            // Di Mode Ujian yang sedang berjalan: tandai pilihan user dengan biru tanpa membocorkan benar/salah
+                                            optionStyle =
+                                              "border-sky-500 bg-sky-50 text-sky-900 font-semibold ring-1 ring-sky-400";
+                                          }
+
+                                          return (
+                                            <button
+                                              key={optIdx}
+                                              type="button"
+                                              disabled={
+                                                quizPlayStyle === "practice"
+                                                  ? isAnswered
+                                                  : examState !== "running" || examPaused
+                                              }
+                                              onClick={() =>
+                                                handleSelectOption(session, q, optIdx)
+                                              }
+                                              className={`w-full text-left rounded-xl border px-3.5 py-2.5 text-sm flex items-center justify-between gap-2 transition ${optionStyle}`}
+                                            >
+                                              <span>
+                                                <strong className="mr-2">{letter}.</strong>
+                                                {opt}
+                                              </span>
+                                              {revealResult && optIdx === q.correctIndex && (
+                                                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                                              )}
+                                              {revealResult &&
+                                                optIdx === chosen &&
+                                                !isCorrect && (
+                                                  <XCircle className="w-4 h-4 text-rose-600 shrink-0" />
+                                                )}
+                                            </button>
+                                          );
+                                        })}
+                                      </div>
+
+                                      {revealResult && (
+                                        <div
+                                          className={`rounded-xl p-3.5 text-xs sm:text-sm leading-relaxed ${
+                                            isCorrect
+                                              ? "bg-emerald-50 border border-emerald-200 text-emerald-900"
+                                              : "bg-sky-50 border border-sky-200 text-slate-800"
+                                          }`}
+                                        >
+                                          <p className="font-bold mb-1">
+                                            {isCorrect
+                                              ? "✅ Jawaban Tepat!"
+                                              : !isAnswered
+                                              ? "⏱ Tidak Terjawab — Penjelasan Jawaban Benar:"
+                                              : "💡 Penjelasan Jawaban Benar:"}
+                                          </p>
+                                          <p>{q.explanation}</p>
+                                        </div>
+                                      )}
                                     </div>
-                                  )}
-                                </div>
-                              );
-                            })}
-                          </div>
+                                  );
+                                })}
+
+                                {/* Tombol Kumpulkan di bagian bawah soal Mode Ujian */}
+                                {quizPlayStyle === "exam" && examState === "running" && (
+                                  <div className="pt-2 flex justify-end">
+                                    <button
+                                      type="button"
+                                      onClick={() => void finalizeExam(session, false)}
+                                      className="inline-flex items-center gap-2 rounded-2xl bg-emerald-500 hover:bg-emerald-600 text-white font-bold text-sm px-6 py-3 shadow-md transition"
+                                    >
+                                      <CheckCircle2 className="w-4 h-4" />
+                                      Kumpulkan &amp; Lihat Nilai ({answeredCount}/
+                                      {displayedQuiz.length})
+                                    </button>
+                                  </div>
+                                )}
+                              </div>
+                            )}
+                          </>
                         )}
                       </div>
+                    )}
+
+                    {/* MODE 4: TANYA TUTOR AI PER MATERI */}
+                    {mode === "tutor" && (
+                      <StudyTutorPanel session={session} onNotify={onNotify} />
                     )}
                   </div>
                 )}

@@ -112,6 +112,7 @@ CREATE TABLE IF NOT EXISTS public.study_sessions (
   flashcards JSONB NOT NULL DEFAULT '[]'::jsonb,
   quiz JSONB NOT NULL DEFAULT '[]'::jsonb,
   quiz_attempts JSONB NOT NULL DEFAULT '[]'::jsonb,
+  wrong_questions JSONB NOT NULL DEFAULT '[]'::jsonb,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );

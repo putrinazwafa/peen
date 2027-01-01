@@ -400,3 +400,108 @@ export async function generateFreshQuizSet(input: {
 
   return fresh;
 }
+
+export async function askStudyTutor(input: {
+  title: string;
+  summary: string[];
+  flashcards: FlashcardItem[];
+  rawExcerpt?: string;
+  history?: Array<{ role: "user" | "assistant"; text: string }>;
+  question: string;
+}): Promise<string> {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) {
+    throw new Error("GEMINI_API_KEY belum disetel di environment variables.");
+  }
+
+  const ai = new GoogleGenAI({ apiKey });
+  const configuredModel = process.env.GEMINI_MODEL?.trim();
+  const candidateModels = Array.from(
+    new Set(
+      [
+        configuredModel,
+        "gemini-3.5-flash-lite",
+        "gemini-3.5-flash",
+        "gemini-2.5-flash-lite",
+      ].filter((m): m is string => Boolean(m))
+    )
+  );
+
+  const contextBlock = [
+    "Kamu adalah Tutor Pribadi AI yang ramah, sabar, dan cerdas untuk mahasiswa Indonesia.",
+    `Saat ini mahasiswa sedang mempelajari materi berjudul: "${input.title}".`,
+    "Jawab pertanyaan mahasiswa berdasarkan materi di bawah ini dengan bahasa Indonesia yang hangat, mudah dipahami, terstruktur (boleh pakai poin/analogi/contoh soal singkat bila membantu), dan tidak terlalu bertele-tele.",
+    "Jika materi berbahasa Inggris (seperti TOEFL / Grammar), berikan contoh kalimat Inggris yang tepat lalu jelaskan aturan grammarnya dalam Bahasa Indonesia.",
+    "",
+    "=== RINGKASAN MATERI ===",
+    ...input.summary.map((s, i) => `${i + 1}. ${s}`),
+    input.flashcards.length > 0
+      ? [
+          "",
+          "=== KONSEP FLASHCARD ===",
+          ...input.flashcards.slice(0, 12).map((f, i) => `${i + 1}. ${f.front} -> ${f.back}`),
+        ].join("\n")
+      : "",
+    input.rawExcerpt
+      ? `\n=== ISI MATERI ASLI ===\n${input.rawExcerpt.slice(0, 8000)}`
+      : "",
+  ]
+    .filter(Boolean)
+    .join("\n");
+
+  const contents: Array<{ role: "user" | "model"; parts: Array<{ text: string }> }> = [
+    { role: "user", parts: [{ text: contextBlock }] },
+    {
+      role: "model",
+      parts: [
+        {
+          text: `Siap! Saya sudah mempelajari materi "${input.title}". Silakan tanyakan bagian mana yang ingin dibahas lebih dalam.`,
+        },
+      ],
+    },
+  ];
+
+  for (const msg of (input.history ?? []).slice(-8)) {
+    contents.push({
+      role: msg.role === "assistant" ? "model" : "user",
+      parts: [{ text: msg.text }],
+    });
+  }
+
+  contents.push({
+    role: "user",
+    parts: [{ text: input.question }],
+  });
+
+  let lastError: unknown = null;
+  for (const model of candidateModels) {
+    try {
+      const response = await ai.models.generateContent({
+        model,
+        contents,
+        config: {
+          temperature: 0.6,
+          maxOutputTokens: 1500,
+        },
+      });
+      if (response.text) {
+        return response.text.trim();
+      }
+    } catch (err) {
+      lastError = err;
+      const msg = err instanceof Error ? err.message : String(err);
+      const isModelUnavailable =
+        msg.includes("NOT_FOUND") ||
+        msg.includes("404") ||
+        msg.includes("no longer available") ||
+        msg.includes("not found");
+      if (!isModelUnavailable) {
+        throw err;
+      }
+    }
+  }
+
+  throw lastError instanceof Error
+    ? lastError
+    : new Error("Tutor AI tidak dapat merespons saat ini.");
+}
