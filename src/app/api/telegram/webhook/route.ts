@@ -79,6 +79,7 @@ interface PendingPayload {
   fileSize?: number;
   text?: string;
   caption?: string;
+  titleHint?: string;
 }
 
 interface TelegramSessionRow {
@@ -153,25 +154,39 @@ function extractUrlAndNotes(raw: string): { linkUrl: string; notes: string } {
   return { linkUrl, notes: remaining };
 }
 
+function canProcessWithStudyBuddy(payload: PendingPayload): boolean {
+  if (payload.kind === "photo") return true;
+  if (payload.kind === "document") {
+    const kind = detectFileKind(payload.fileName || "", payload.mimeType || "");
+    return kind === "pptx" || kind === "pdf" || kind === "image";
+  }
+  if (payload.kind === "text") {
+    const { notes } = extractUrlAndNotes(payload.text || "");
+    // Teks panjang (>= 40 karakter non-URL) cocok diolah jadi Ringkasan, Flashcard & Quiz
+    return notes.length >= 40;
+  }
+  return false;
+}
+
 function buildWelcomeMessage(): string {
   return [
     "<b>🌸 Halo! Selamat datang di Student OS Bot</b>",
     "",
     "Pilih menu langsung di bawah atau langsung kirim file/link apa saja:",
     "",
-    "• <b>📚 Simpan Materi</b> — Upload PPT/PDF, link Google Drive, atau catatan per MK",
-    "• <b>🧠 Study Buddy AI</b> — Ubah PPTX/PDF/foto/teks jadi Ringkasan, Flashcard & Mini Quiz",
+    "• <b>📚 Simpan Materi</b> — Upload PPT/PDF, link Google Drive, atau catatan per MK (bisa langsung sekalian diolah ke Study Buddy!)",
+    "• <b>🧠 Study Buddy AI</b> — Ubah PPTX/PDF/foto/teks jadi Ringkasan, Flashcard & 10 Soal Quiz",
     "• <b>⏰ Cek Deadline</b> — Lihat daftar deadline terdekat",
-    "• <b>✅ Tugas Selesai</b> — Tandai tugas sudah dikerjakan langsung dari Telegram (otomatis tercentang di web!)",
+    "• <b>✅ Tugas Selesai</b> — Tandai tugas sudah dikerjakan langsung dari Telegram",
     "• <b>📅 Jadwal Kuliah</b> — Lihat jadwal kuliah semester ini",
     "",
-    "<i>Tip: Kamu juga bisa langsung kirim file/link/foto tanpa klik menu dulu, nanti muncul pilihan tujuannya!</i>",
+    "<i>Tip: Langsung kirim file PPTX/PDF/foto ke chat ini → kamu bisa pilih <b>✨ Keduanya (Materi + Study Buddy)</b> biar nggak perlu kirim dua kali!</i>",
   ].join("\n");
 }
 
 function buildCourseKeyboard(
   courses: Course[],
-  prefix: "course_pick" | "course_save"
+  prefix: "course_pick" | "course_save" | "course_both"
 ): InlineKeyboardMarkup {
   const rows: InlineKeyboardButton[][] = courses.map((c) => [
     {
@@ -278,12 +293,15 @@ async function saveMaterialPayloadToCourse(
   chatId: number,
   course: Course,
   payload: PendingPayload,
-  explicitTitle?: string
-): Promise<void> {
+  options?: {
+    explicitTitle?: string;
+    offerStudyBuddy?: boolean;
+  }
+): Promise<{ savedTitle: string; saved: boolean }> {
   const supabase = getSupabaseAdmin();
   let linkUrl = "";
   let notes = "";
-  let title = (explicitTitle || "").trim();
+  let title = (options?.explicitTitle || payload.titleHint || "").trim();
 
   if (payload.kind === "document" && payload.fileId) {
     if (payload.fileSize && payload.fileSize > TELEGRAM_MAX_FILE_BYTES) {
@@ -292,7 +310,7 @@ async function saveMaterialPayloadToCourse(
         "⚠️ Ukuran file melebihi batas Telegram Bot (20MB). Untuk file > 20MB, unggah langsung dari tombol <b>Tambah / Upload Materi</b> di web (maks 50MB) ya!",
         MAIN_MENU_KEYBOARD
       );
-      return;
+      return { savedTitle: "", saved: false };
     }
 
     const downloaded = await downloadTelegramFile(
@@ -371,35 +389,56 @@ async function saveMaterialPayloadToCourse(
   });
   if (insertErr) throw insertErr;
 
-  await sendTelegramMessage(
-    chatId,
-    [
-      "✅ <b>Materi berhasil disimpan!</b>",
+  const summaryLines = [
+    "✅ <b>Materi berhasil disimpan!</b>",
+    "",
+    `📚 <b>MK:</b> ${escapeTelegramHtml(course.name)}`,
+    `📝 <b>Judul:</b> ${escapeTelegramHtml(title)}`,
+    linkUrl ? "🔗 <b>File/Link sudah aktif & bisa dibuka di web!</b>" : "",
+    notes ? `💬 <b>Catatan:</b> ${escapeTelegramHtml(notes)}` : "",
+  ].filter(Boolean);
+
+  // Tawarkan 1-klik olah materi yang SAMA ke Study Buddy AI agar tidak perlu upload 2x!
+  const shouldOffer = options?.offerStudyBuddy !== false && canProcessWithStudyBuddy(payload);
+  if (shouldOffer) {
+    await upsertSession(chatId, {
+      mode: "idle",
+      selected_course_id: course.id,
+      pending_payload: { ...payload, titleHint: title },
+    });
+    summaryLines.push(
       "",
-      `📚 <b>MK:</b> ${escapeTelegramHtml(course.name)}`,
-      `📝 <b>Judul:</b> ${escapeTelegramHtml(title)}`,
-      linkUrl ? "🔗 <b>File/Link sudah aktif & bisa dibuka di web!</b>" : "",
-      notes ? `💬 <b>Catatan:</b> ${escapeTelegramHtml(notes)}` : "",
-    ]
-      .filter(Boolean)
-      .join("\n"),
-    MAIN_MENU_KEYBOARD
-  );
+      "🧠 <i>Mau sekalian diolah jadi Ringkasan, Flashcard & 10 Soal Quiz di Study Buddy AI?</i>"
+    );
+    await sendTelegramMessage(chatId, summaryLines.join("\n"), {
+      inline_keyboard: [
+        [
+          { text: "🧠 Ya, Olah ke Study Buddy", callback_data: "study_from_materi" },
+          { text: "👌 Tidak, Cukup Materi", callback_data: "skip_study" },
+        ],
+      ],
+    });
+  } else {
+    await sendTelegramMessage(chatId, summaryLines.join("\n"), MAIN_MENU_KEYBOARD);
+  }
+
+  return { savedTitle: title, saved: true };
 }
 
 async function processStudyPayload(
   chatId: number,
   payload: PendingPayload,
-  titleOverride?: string
+  titleOverride?: string,
+  courseId?: string | null
 ): Promise<void> {
   await sendTelegramMessage(
     chatId,
-    "☁️ <b>Sedang memproses materi dengan Gemini AI...</b>\nTunggu sebentar ya, Ringkasan, Flashcard 3D & Mini Quiz sedang dibuat!"
+    "☁️ <b>Sedang memproses materi dengan Gemini AI...</b>\nTunggu sebentar ya, Ringkasan, Flashcard 3D & 10 Soal Quiz sedang dibuat!"
   );
 
   let mediaBuffer: Buffer | undefined;
   let mediaMimeType: string | undefined;
-  let titleHint = (titleOverride || "").trim();
+  let titleHint = (titleOverride || payload.titleHint || "").trim();
   let textContent = "";
   let sourceType: "text" | "image" | "ppt" | "pdf" = "text";
 
@@ -492,6 +531,7 @@ async function processStudyPayload(
 
   const supabase = getSupabaseAdmin();
   const { error: insertErr } = await supabase.from("study_sessions").insert({
+    course_id: courseId || null,
     title: pack.title,
     source_type: sourceType,
     raw_excerpt: (textContent || titleHint).slice(0, 500),
@@ -509,7 +549,7 @@ async function processStudyPayload(
       `☁️ <b>Topik:</b> ${escapeTelegramHtml(pack.title)}`,
       `📌 <b>Ringkasan Inti:</b> ${pack.summary.length} poin`,
       `🃏 <b>Flashcard Interaktif:</b> ${pack.flashcards.length} kartu`,
-      `🎯 <b>Mini Quiz:</b> ${pack.quiz.length} soal pilihan ganda`,
+      `🎯 <b>Bank Mini Quiz:</b> ${pack.quiz.length} soal pilihan ganda (bisa mode 5 atau 10 soal)`,
       "",
       "Buka menu <b>Study Buddy</b> di web Student OS untuk mulai belajar! 💙",
     ].join("\n"),
@@ -630,7 +670,49 @@ export async function POST(request: Request) {
         return NextResponse.json({ ok: true });
       }
 
-      // Tandai tugas SELESAI langsung dari Telegram (sinkron ke Supabase & Web!)
+      // User memilih "Tidak, Cukup Materi" setelah materi tersimpan
+      if (data === "skip_study") {
+        await clearSession(chatId);
+        await answerCallbackQuery(cq.id, "Oke, cukup simpan di Materi");
+        if (msgId) {
+          await editTelegramMessage(
+            chatId,
+            msgId,
+            "✅ <b>Tersimpan di Materi saja!</b>\nSiap kapan saja kalau mau kirim materi berikutnya."
+          );
+        }
+        return NextResponse.json({ ok: true });
+      }
+
+      // User memilih "Ya, Olah ke Study Buddy" tepat setelah materi tersimpan!
+      if (data === "study_from_materi") {
+        const session = await getSession(chatId);
+        const payload = session?.pending_payload;
+        const linkedCourseId = session?.selected_course_id ?? null;
+        await clearSession(chatId);
+        await answerCallbackQuery(cq.id, "Mengolah ke Study Buddy AI...");
+
+        if (!payload || !payload.kind) {
+          await sendTelegramMessage(
+            chatId,
+            "⚠️ Data materi sebelumnya sudah kedaluwarsa. Kirim ulang file/teksnya ya!",
+            MAIN_MENU_KEYBOARD
+          );
+          return NextResponse.json({ ok: true });
+        }
+
+        if (msgId) {
+          await editTelegramMessage(
+            chatId,
+            msgId,
+            "✅ <b>Materi tersimpan + sedang diolah ke Study Buddy AI...</b>"
+          );
+        }
+        await processStudyPayload(chatId, payload, payload.titleHint, linkedCourseId);
+        return NextResponse.json({ ok: true });
+      }
+
+      // Tandai tugas SELESAI langsung dari Telegram
       if (data.startsWith("todo_done:")) {
         const todoId = data.slice("todo_done:".length);
         const supabase = getSupabaseAdmin();
@@ -652,7 +734,6 @@ export async function POST(request: Request) {
         const doneTodo = updated as Todo;
         await answerCallbackQuery(cq.id, "Ditandai selesai! 🎉");
 
-        // Cek sisa tugas aktif untuk memperbarui tombol atau beri ucapan selamat
         const { data: remainingData } = await supabase
           .from("todos")
           .select("*, course:courses(id, code, name)")
@@ -725,8 +806,9 @@ export async function POST(request: Request) {
         return NextResponse.json({ ok: true });
       }
 
-      // User memilih simpan file/pesan yang barusan dikirim ke Materi
-      if (data === "dest:materi") {
+      // User memilih simpan ke Materi saja ATAU Keduanya (Materi + Study Buddy)
+      if (data === "dest:materi" || data === "dest:both") {
+        const isBoth = data === "dest:both";
         const supabase = getSupabaseAdmin();
         const { data: coursesData, error } = await supabase.from("courses").select("*");
         if (error) throw error;
@@ -750,16 +832,20 @@ export async function POST(request: Request) {
         });
         await answerCallbackQuery(cq.id, "Pilih mata kuliah");
 
-        const kb = buildCourseKeyboard(courses, "course_save");
+        const kb = buildCourseKeyboard(courses, isBoth ? "course_both" : "course_save");
+        const heading = isBoth
+          ? "✨ <b>Simpan ke Materi + Study Buddy AI</b>\nPilih Mata Kuliah tujuan:"
+          : "📚 <b>Pilih Mata Kuliah tujuan:</b>";
+
         if (msgId) {
-          await editTelegramMessage(chatId, msgId, "📚 <b>Pilih Mata Kuliah tujuan:</b>", kb);
+          await editTelegramMessage(chatId, msgId, heading, kb);
         } else {
-          await sendTelegramMessage(chatId, "📚 <b>Pilih Mata Kuliah tujuan:</b>", kb);
+          await sendTelegramMessage(chatId, heading, kb);
         }
         return NextResponse.json({ ok: true });
       }
 
-      // User memilih olah file/pesan yang barusan dikirim ke Study Buddy AI
+      // User memilih olah ke Study Buddy AI saja
       if (data === "dest:study") {
         const session = await getSession(chatId);
         const payload = session?.pending_payload;
@@ -782,7 +868,7 @@ export async function POST(request: Request) {
         return NextResponse.json({ ok: true });
       }
 
-      // User mengklik salah satu MK untuk langsung menyimpan pending_payload ke Materi
+      // User mengklik MK untuk simpan ke Materi saja (plus tawaran 1-klik lanjut ke Study Buddy!)
       if (data.startsWith("course_save:")) {
         const courseId = data.slice("course_save:".length);
         const session = await getSession(chatId);
@@ -818,7 +904,56 @@ export async function POST(request: Request) {
             `⏳ Menyimpan ke <b>${escapeTelegramHtml((course as Course).name)}</b>...`
           );
         }
-        await saveMaterialPayloadToCourse(chatId, course as Course, payload);
+        await saveMaterialPayloadToCourse(chatId, course as Course, payload, {
+          offerStudyBuddy: true,
+        });
+        return NextResponse.json({ ok: true });
+      }
+
+      // User mengklik MK untuk langsung simpan ke Materi DAN olah ke Study Buddy sekaligus!
+      if (data.startsWith("course_both:")) {
+        const courseId = data.slice("course_both:".length);
+        const session = await getSession(chatId);
+        const payload = session?.pending_payload;
+        await clearSession(chatId);
+        await answerCallbackQuery(cq.id, "Menyimpan & mengolah AI...");
+
+        if (!payload || !payload.kind) {
+          await sendTelegramMessage(
+            chatId,
+            "⚠️ File/pesan sebelumnya sudah kedaluwarsa. Kirim ulang ya!",
+            MAIN_MENU_KEYBOARD
+          );
+          return NextResponse.json({ ok: true });
+        }
+
+        const supabase = getSupabaseAdmin();
+        const { data: course } = await supabase
+          .from("courses")
+          .select("*")
+          .eq("id", courseId)
+          .single();
+
+        if (!course) {
+          await sendTelegramMessage(chatId, "❌ Mata kuliah tidak ditemukan.", MAIN_MENU_KEYBOARD);
+          return NextResponse.json({ ok: true });
+        }
+
+        if (msgId) {
+          await editTelegramMessage(
+            chatId,
+            msgId,
+            `✨ <b>Menyimpan ke ${escapeTelegramHtml(
+              (course as Course).name
+            )} & mengolah ke Study Buddy AI...</b>`
+          );
+        }
+        const res = await saveMaterialPayloadToCourse(chatId, course as Course, payload, {
+          offerStudyBuddy: false,
+        });
+        if (res.saved) {
+          await processStudyPayload(chatId, payload, res.savedTitle, courseId);
+        }
         return NextResponse.json({ ok: true });
       }
 
@@ -851,6 +986,8 @@ export async function POST(request: Request) {
           "• File <b>PPT / PPTX / PDF</b>",
           "• Link <b>Google Drive</b> + judul",
           "• Foto catatan atau teks materi",
+          "",
+          "<i>Setelah tersimpan, kamu bisa langsung klik 1 tombol kalau mau sekalian diolah ke Study Buddy AI!</i>",
         ].join("\n");
 
         if (msgId) {
@@ -893,35 +1030,30 @@ export async function POST(request: Request) {
   const rawText = (message.text || message.caption || "").trim();
 
   try {
-    // /start atau /help -> tampilkan menu tombol bawah permanen
     if (/^\/(start|help|menu)(?:@\w+)?\b/i.test(rawText)) {
       await clearSession(chatId);
       await sendTelegramMessage(chatId, buildWelcomeMessage(), MAIN_MENU_KEYBOARD);
       return NextResponse.json({ ok: true });
     }
 
-    // Tombol menu bawah: Jadwal Kuliah atau /jadwal
     if (rawText === BTN_JADWAL || /^\/jadwal(?:@\w+)?\b/i.test(rawText)) {
       await clearSession(chatId);
       await sendScheduleList(chatId);
       return NextResponse.json({ ok: true });
     }
 
-    // Tombol menu bawah: Cek Deadline atau /deadline
     if (rawText === BTN_DEADLINE || /^\/deadline(?:@\w+)?\b/i.test(rawText)) {
       await clearSession(chatId);
       await sendDeadlineList(chatId, false);
       return NextResponse.json({ ok: true });
     }
 
-    // Tombol menu bawah: Tugas Selesai atau /selesai
     if (rawText === BTN_TUGAS_SELESAI || /^\/selesai(?:@\w+)?\b/i.test(rawText)) {
       await clearSession(chatId);
       await sendDeadlineList(chatId, true);
       return NextResponse.json({ ok: true });
     }
 
-    // Tombol menu bawah: Simpan Materi (juga kompatibel dengan label lama)
     if (rawText === BTN_MATERI || rawText === "📚 Simpan Materi (Tab 2)") {
       const supabase = getSupabaseAdmin();
       const { data: coursesData, error } = await supabase.from("courses").select("*");
@@ -946,7 +1078,6 @@ export async function POST(request: Request) {
       return NextResponse.json({ ok: true });
     }
 
-    // Tombol menu bawah: Study Buddy AI (juga kompatibel dengan label lama)
     if (rawText === BTN_STUDY || rawText === "🧠 Study Buddy AI (Tab 3)") {
       await upsertSession(chatId, { mode: "awaiting_study_input" });
       await sendTelegramMessage(
@@ -959,14 +1090,13 @@ export async function POST(request: Request) {
           "• <b>Foto papan tulis</b> atau screenshot slide",
           "• Copy-paste <b>teks materi panjang</b>",
           "",
-          "Gemini AI akan otomatis membuatkan <b>Ringkasan, Flashcard 3D & Mini Quiz</b>!",
+          "Gemini AI akan otomatis membuatkan <b>Ringkasan, Flashcard 3D & 10 Soal Quiz</b>!",
         ].join("\n"),
         { inline_keyboard: [[{ text: "❌ Batal", callback_data: "cancel" }]] }
       );
       return NextResponse.json({ ok: true });
     }
 
-    // Perintah klasik /materi tetap didukung penuh
     if (/^\/materi(?:@\w+)?\b/i.test(rawText)) {
       await clearSession(chatId);
       const payloadStr = stripCommand(rawText, "materi");
@@ -1004,11 +1134,13 @@ export async function POST(request: Request) {
           ? { ...extractedPayload, caption: parts[1] || "" }
           : { kind: "text", text: restText || payloadStr };
 
-      await saveMaterialPayloadToCourse(chatId, matched, finalPayload, parts[1] || undefined);
+      await saveMaterialPayloadToCourse(chatId, matched, finalPayload, {
+        explicitTitle: parts[1] || undefined,
+        offerStudyBuddy: true,
+      });
       return NextResponse.json({ ok: true });
     }
 
-    // Perintah klasik /study tetap didukung penuh
     if (/^\/study(?:@\w+)?\b/i.test(rawText)) {
       await clearSession(chatId);
       const content = stripCommand(rawText, "study");
@@ -1043,6 +1175,7 @@ export async function POST(request: Request) {
 
     const session = await getSession(chatId);
 
+    // Jika sebelumnya sudah klik "Simpan Materi" & memilih MK -> simpan + tawarkan Study Buddy!
     if (session?.mode === "awaiting_material_input" && session.selected_course_id) {
       const supabase = getSupabaseAdmin();
       const { data: course } = await supabase
@@ -1053,7 +1186,9 @@ export async function POST(request: Request) {
       await clearSession(chatId);
 
       if (course) {
-        await saveMaterialPayloadToCourse(chatId, course as Course, payload);
+        await saveMaterialPayloadToCourse(chatId, course as Course, payload, {
+          offerStudyBuddy: true,
+        });
         return NextResponse.json({ ok: true });
       }
     }
@@ -1078,16 +1213,21 @@ export async function POST(request: Request) {
             (payload.text || "").length > 90 ? "..." : ""
           }`;
 
+    const inlineRows: InlineKeyboardButton[][] = [
+      [{ text: "📚 Simpan ke Materi", callback_data: "dest:materi" }],
+      [{ text: "🧠 Olah di Study Buddy AI", callback_data: "dest:study" }],
+    ];
+    if (canProcessWithStudyBuddy(payload)) {
+      inlineRows.push([
+        { text: "✨ Keduanya (Materi + Study Buddy)", callback_data: "dest:both" },
+      ]);
+    }
+    inlineRows.push([{ text: "❌ Batal", callback_data: "cancel" }]);
+
     await sendTelegramMessage(
       chatId,
       `${previewLabel}\n\nMau dimasukkan ke mana? Klik tombol di bawah ini 👇`,
-      {
-        inline_keyboard: [
-          [{ text: "📚 Simpan ke Materi", callback_data: "dest:materi" }],
-          [{ text: "🧠 Olah di Study Buddy AI", callback_data: "dest:study" }],
-          [{ text: "❌ Batal", callback_data: "cancel" }],
-        ],
-      }
+      { inline_keyboard: inlineRows }
     );
 
     return NextResponse.json({ ok: true });
