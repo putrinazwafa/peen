@@ -170,7 +170,7 @@ function canProcessWithStudyBuddy(payload: PendingPayload): boolean {
 
 function buildWelcomeMessage(): string {
   return [
-    "<b>🌸 Halo! Selamat datang di Student OS Bot</b>",
+    "<b>🌸 Halo Peen! Siap bantu kuliahmu hari ini</b>",
     "",
     "Pilih menu langsung di bawah atau langsung kirim file/link apa saja:",
     "",
@@ -551,7 +551,7 @@ async function processStudyPayload(
       `🃏 <b>Flashcard Interaktif:</b> ${pack.flashcards.length} kartu`,
       `🎯 <b>Bank Mini Quiz:</b> ${pack.quiz.length} soal pilihan ganda (bisa mode 5 atau 10 soal)`,
       "",
-      "Buka menu <b>Study Buddy</b> di web Student OS untuk mulai belajar! 💙",
+      "Buka menu <b>Study Buddy</b> di web buat mulai belajar ya, Peen! 💙",
     ].join("\n"),
     MAIN_MENU_KEYBOARD
   );

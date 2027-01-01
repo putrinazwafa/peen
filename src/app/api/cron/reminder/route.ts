@@ -44,8 +44,8 @@ export async function GET(request: Request) {
   const slot = searchParams.get("slot") === "siang" ? "siang" : "pagi";
   const headerTitle =
     slot === "siang"
-      ? "☀️ <b>Pengingat Siang Student OS (12.00 WIB)</b>"
-      : "🌅 <b>Selamat Pagi! Pengingat Student OS (08.00 WIB)</b>";
+      ? "☀️ <b>Halo Peen! Ada Pengingat Siang nih (12.00 WIB)</b>"
+      : "🌅 <b>Halo Peen! Ada Pengingat Pagi nih (08.00 WIB)</b>";
 
   try {
     const supabase = getSupabaseAdmin();
