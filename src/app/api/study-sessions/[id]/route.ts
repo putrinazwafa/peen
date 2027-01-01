@@ -14,6 +14,7 @@ export async function PATCH(
     if (Array.isArray(body.flashcards)) updates.flashcards = body.flashcards;
     if (Array.isArray(body.summary)) updates.summary = body.summary;
     if (Array.isArray(body.quiz)) updates.quiz = body.quiz;
+    if (Array.isArray(body.quiz_attempts)) updates.quiz_attempts = body.quiz_attempts;
 
     const supabase = getSupabaseAdmin();
     const { data, error } = await supabase

@@ -1,4 +1,4 @@
-import { GoogleGenAI, Type } from "@google/genai";
+import { GoogleGenAI, Type, type Schema } from "@google/genai";
 import type { FlashcardItem, QuizQuestion } from "@/types";
 
 export interface GeneratedStudyPack {
@@ -15,7 +15,35 @@ interface GenerateStudyPackInput {
   mimeType?: string;
 }
 
-const STUDY_PACK_SCHEMA = {
+const QUIZ_ARRAY_SCHEMA: Schema = {
+  type: Type.ARRAY,
+  items: {
+    type: Type.OBJECT,
+    properties: {
+      question: {
+        type: Type.STRING,
+        description: "Soal pilihan ganda yang bervariasi untuk menguji pemahaman materi.",
+      },
+      options: {
+        type: Type.ARRAY,
+        items: { type: Type.STRING },
+        description: "Tepat 4 opsi jawaban tanpa huruf A/B/C/D di depannya.",
+      },
+      correctIndex: {
+        type: Type.INTEGER,
+        description: "Indeks jawaban benar (0, 1, 2, atau 3).",
+      },
+      explanation: {
+        type: Type.STRING,
+        description: "Penjelasan singkat mengapa jawaban tersebut benar.",
+      },
+    },
+    required: ["question", "options", "correctIndex", "explanation"],
+  },
+  description: "Tepat 10 soal pilihan ganda bervariasi beserta penjelasan jawaban.",
+};
+
+const STUDY_PACK_SCHEMA: Schema = {
   type: Type.OBJECT,
   properties: {
     title: {
@@ -44,42 +72,30 @@ const STUDY_PACK_SCHEMA = {
         },
         required: ["front", "back"],
       },
-      description: "5 sampai 8 flashcard tanya-jawab untuk latihan hafalan.",
+      description: "6 sampai 10 flashcard tanya-jawab untuk latihan hafalan.",
     },
-    quiz: {
-      type: Type.ARRAY,
-      items: {
-        type: Type.OBJECT,
-        properties: {
-          question: {
-            type: Type.STRING,
-            description: "Soal pilihan ganda untuk menguji pemahaman materi.",
-          },
-          options: {
-            type: Type.ARRAY,
-            items: { type: Type.STRING },
-            description: "Tepat 4 opsi jawaban tanpa huruf A/B/C/D di depannya.",
-          },
-          correctIndex: {
-            type: Type.INTEGER,
-            description: "Indeks jawaban benar (0, 1, 2, atau 3).",
-          },
-          explanation: {
-            type: Type.STRING,
-            description: "Penjelasan singkat mengapa jawaban tersebut benar.",
-          },
-        },
-        required: ["question", "options", "correctIndex", "explanation"],
-      },
-      description: "3 sampai 5 soal pilihan ganda beserta penjelasan jawaban.",
-    },
+    quiz: QUIZ_ARRAY_SCHEMA,
   },
   required: ["title", "summary", "flashcards", "quiz"],
 };
 
-export async function generateStudyPack(
-  input: GenerateStudyPackInput
-): Promise<GeneratedStudyPack> {
+const FRESH_QUIZ_SCHEMA: Schema = {
+  type: Type.OBJECT,
+  properties: {
+    quiz: QUIZ_ARRAY_SCHEMA,
+  },
+  required: ["quiz"],
+};
+
+type GeminiPart =
+  | { text: string }
+  | { inlineData: { mimeType: string; data: string } };
+
+async function callGeminiStructured(
+  parts: GeminiPart[],
+  schema: Schema,
+  temperature = 0.5
+): Promise<string> {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) {
     throw new Error("GEMINI_API_KEY belum disetel di environment variables.");
@@ -98,38 +114,6 @@ export async function generateStudyPack(
     )
   );
 
-  const systemPrompt = [
-    "Kamu adalah Study Buddy AI untuk mahasiswa Indonesia.",
-    "Analisis materi perkuliahan yang diberikan (baik berupa teks panjang, slide PowerPoint/PPTX, dokumen PDF, screenshot slide, maupun foto papan tulis).",
-    "Hasilkan JSON terstruktur dalam Bahasa Indonesia yang jelas, akurat, ramah dibaca, dan tidak bertele-tele:",
-    "- title: judul topik materi yang rapi.",
-    "- summary: 5-8 poin inti yang langsung menangkap konsep utama, rumus/definisi penting, dan hubungan antar konsep.",
-    "- flashcards: 5-8 kartu tanya-jawab untuk latihan active recall.",
-    "- quiz: 3-5 soal pilihan ganda (tepat 4 pilihan per soal) dengan correctIndex (0-3) dan explanation singkat.",
-  ].join("\n");
-
-  const parts: Array<
-    | { text: string }
-    | { inlineData: { mimeType: string; data: string } }
-  > = [{ text: systemPrompt }];
-
-  if (input.titleHint) {
-    parts.push({ text: `Petunjuk judul/topik dari mahasiswa: ${input.titleHint}` });
-  }
-
-  if (input.textContent) {
-    parts.push({ text: `Materi teks:\n${input.textContent}` });
-  }
-
-  if (input.imageBuffer) {
-    parts.push({
-      inlineData: {
-        mimeType: input.mimeType || "image/jpeg",
-        data: input.imageBuffer.toString("base64"),
-      },
-    });
-  }
-
   let response: Awaited<ReturnType<typeof ai.models.generateContent>> | null = null;
   let lastError: unknown = null;
 
@@ -140,8 +124,8 @@ export async function generateStudyPack(
         contents: [{ role: "user", parts }],
         config: {
           responseMimeType: "application/json",
-          responseSchema: STUDY_PACK_SCHEMA,
-          temperature: 0.4,
+          responseSchema: schema,
+          temperature,
         },
       });
       break;
@@ -170,16 +154,79 @@ export async function generateStudyPack(
     throw new Error("Gemini tidak mengembalikan output JSON.");
   }
 
+  return rawText;
+}
+
+function normalizeQuizItems(
+  rawQuiz: unknown,
+  idPrefix = "qz"
+): QuizQuestion[] {
+  if (!Array.isArray(rawQuiz)) return [];
+  const stamp = Date.now().toString(36);
+  return rawQuiz
+    .filter(
+      (q): q is { question: string; options: string[]; correctIndex: number; explanation?: string } =>
+        Boolean(q && typeof q === "object" && "question" in q && "options" in q && Array.isArray(q.options) && q.options.length >= 2)
+    )
+    .slice(0, 10)
+    .map((q, idx) => {
+      const cleanOptions = q.options.slice(0, 4).map((o) => String(o).trim());
+      const safeIndex =
+        typeof q.correctIndex === "number" &&
+        q.correctIndex >= 0 &&
+        q.correctIndex < cleanOptions.length
+          ? q.correctIndex
+          : 0;
+      return {
+        id: `${idPrefix}-${stamp}-${idx + 1}`,
+        question: String(q.question).trim(),
+        options: cleanOptions,
+        correctIndex: safeIndex,
+        explanation: String(
+          q.explanation || "Pelajari kembali ringkasan inti materi ini."
+        ).trim(),
+      };
+    });
+}
+
+export async function generateStudyPack(
+  input: GenerateStudyPackInput
+): Promise<GeneratedStudyPack> {
+  const systemPrompt = [
+    "Kamu adalah Study Buddy AI untuk mahasiswa Indonesia.",
+    "Analisis materi perkuliahan yang diberikan (baik berupa teks panjang, slide PowerPoint/PPTX, dokumen PDF, screenshot slide, maupun foto papan tulis).",
+    "Hasilkan JSON terstruktur dalam Bahasa Indonesia yang jelas, akurat, ramah dibaca, dan tidak bertele-tele:",
+    "- title: judul topik materi yang rapi.",
+    "- summary: 5-8 poin inti yang langsung menangkap konsep utama, rumus/definisi penting, dan hubungan antar konsep.",
+    "- flashcards: 6-10 kartu tanya-jawab untuk latihan active recall.",
+    "- quiz: TEPAT 10 soal pilihan ganda (masing-masing 4 pilihan jawaban, correctIndex 0-3, dan explanation singkat). Variasikan tingkat kesulitan (pemahaman konsep, perbandingan, studi kasus/aplikasi) agar soal tidak monoton.",
+  ].join("\n");
+
+  const parts: GeminiPart[] = [{ text: systemPrompt }];
+
+  if (input.titleHint) {
+    parts.push({ text: `Petunjuk judul/topik dari mahasiswa: ${input.titleHint}` });
+  }
+
+  if (input.textContent) {
+    parts.push({ text: `Materi teks:\n${input.textContent}` });
+  }
+
+  if (input.imageBuffer) {
+    parts.push({
+      inlineData: {
+        mimeType: input.mimeType || "image/jpeg",
+        data: input.imageBuffer.toString("base64"),
+      },
+    });
+  }
+
+  const rawText = await callGeminiStructured(parts, STUDY_PACK_SCHEMA, 0.45);
   const parsed = JSON.parse(rawText) as {
     title?: string;
     summary?: string[];
     flashcards?: Array<{ front: string; back: string }>;
-    quiz?: Array<{
-      question: string;
-      options: string[];
-      correctIndex: number;
-      explanation: string;
-    }>;
+    quiz?: unknown;
   };
 
   const title = (parsed.title || input.titleHint || "Materi Belajar Baru").trim();
@@ -198,26 +245,59 @@ export async function generateStudyPack(
         }))
     : [];
 
-  const quiz: QuizQuestion[] = Array.isArray(parsed.quiz)
-    ? parsed.quiz
-        .filter((q) => q && q.question && Array.isArray(q.options) && q.options.length >= 2)
-        .map((q, idx) => {
-          const cleanOptions = q.options.slice(0, 4).map((o) => String(o).trim());
-          const safeIndex =
-            typeof q.correctIndex === "number" &&
-            q.correctIndex >= 0 &&
-            q.correctIndex < cleanOptions.length
-              ? q.correctIndex
-              : 0;
-          return {
-            id: `qz-${idx + 1}`,
-            question: String(q.question).trim(),
-            options: cleanOptions,
-            correctIndex: safeIndex,
-            explanation: String(q.explanation || "Pelajari kembali ringkasan inti materi ini.").trim(),
-          };
-        })
-    : [];
+  const quiz = normalizeQuizItems(parsed.quiz, "qz");
 
   return { title, summary, flashcards, quiz };
+}
+
+export async function generateFreshQuizSet(input: {
+  title: string;
+  summary: string[];
+  flashcards: FlashcardItem[];
+  rawExcerpt?: string;
+  previousQuestions?: string[];
+}): Promise<QuizQuestion[]> {
+  const promptLines = [
+    "Kamu adalah Study Buddy AI untuk mahasiswa Indonesia.",
+    `Buatkan TEPAT 10 soal pilihan ganda BARU dan BERBEDA dalam Bahasa Indonesia untuk topik: "${input.title}".`,
+    "Setiap soal harus memiliki tepat 4 pilihan jawaban (tanpa huruf A/B/C/D), correctIndex (0-3), dan explanation singkat yang jelas.",
+    "Variasikan tipe soal: definisi, perbandingan antar konsep, analisis kasus nyata, sebab-akibat, dan contoh penerapan.",
+    "",
+    "Ringkasan Inti Materi:",
+    ...input.summary.map((s, i) => `${i + 1}. ${s}`),
+  ];
+
+  if (input.flashcards.length > 0) {
+    promptLines.push(
+      "",
+      "Konsep dari Flashcard:",
+      ...input.flashcards.map((f, i) => `${i + 1}. Q: ${f.front} | A: ${f.back}`)
+    );
+  }
+
+  if (input.rawExcerpt) {
+    promptLines.push("", "Cuplikan Materi Asli:", input.rawExcerpt);
+  }
+
+  if (input.previousQuestions && input.previousQuestions.length > 0) {
+    promptLines.push(
+      "",
+      "PENTING — Hindari mengulang persis pertanyaan-pertanyaan lama berikut, buat sudut pandang/kalimat soal yang segar:",
+      ...input.previousQuestions.slice(0, 12).map((q, i) => `- ${i + 1}. ${q}`)
+    );
+  }
+
+  const rawText = await callGeminiStructured(
+    [{ text: promptLines.join("\n") }],
+    FRESH_QUIZ_SCHEMA,
+    0.75
+  );
+  const parsed = JSON.parse(rawText) as { quiz?: unknown };
+  const quiz = normalizeQuizItems(parsed.quiz, "qzf");
+
+  if (quiz.length === 0) {
+    throw new Error("Gemini tidak menghasilkan soal kuis baru.");
+  }
+
+  return quiz;
 }

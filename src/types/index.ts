@@ -75,6 +75,15 @@ export interface QuizQuestion {
   explanation: string;
 }
 
+export interface QuizAttempt {
+  id: string;
+  score: number;
+  total: number;
+  percentage: number;
+  grade: string;
+  created_at: string;
+}
+
 export interface StudySession {
   id: string;
   course_id: string | null;
@@ -84,6 +93,7 @@ export interface StudySession {
   summary: string[];
   flashcards: FlashcardItem[];
   quiz: QuizQuestion[];
+  quiz_attempts?: QuizAttempt[];
   created_at: string;
   updated_at: string;
 }

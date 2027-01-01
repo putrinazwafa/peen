@@ -3,6 +3,7 @@
 import React, { useMemo, useState } from "react";
 import {
   Award,
+  BarChart3,
   BookMarked,
   Brain,
   Check,
@@ -17,19 +18,24 @@ import {
   HelpCircle,
   Layers,
   Loader2,
+  Minus,
   Plus,
   Presentation,
+  RefreshCw,
   RotateCw,
   Send,
+  Shuffle,
   Sparkles,
   Trash2,
+  TrendingDown,
+  TrendingUp,
   Upload,
   X,
   XCircle,
 } from "lucide-react";
 import { formatShortDate } from "@/lib/date";
 import { uploadFileToStorage } from "@/lib/upload";
-import type { FlashcardItem, StudySession } from "@/types";
+import type { FlashcardItem, QuizAttempt, QuizQuestion, StudySession } from "@/types";
 
 interface StudyBuddyTabProps {
   studySessions: StudySession[];
@@ -38,6 +44,7 @@ interface StudyBuddyTabProps {
 }
 
 type StudyMode = "summary" | "flashcards" | "quiz";
+type QuizSize = 5 | 10;
 
 function getSourceBadge(sourceType: StudySession["source_type"]) {
   switch (sourceType) {
@@ -54,12 +61,82 @@ function getSourceBadge(sourceType: StudySession["source_type"]) {
   }
 }
 
+function shuffleArray<T>(items: T[]): T[] {
+  const arr = [...items];
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr;
+}
+
+function pickQuizIds(
+  allQuestions: QuizQuestion[],
+  count: QuizSize,
+  excludeIds: string[] = []
+): string[] {
+  if (allQuestions.length === 0) return [];
+  const target = Math.min(count, allQuestions.length);
+
+  if (target >= allQuestions.length) {
+    return shuffleArray(allQuestions).map((q) => q.id);
+  }
+
+  const excludeSet = new Set(excludeIds);
+  const freshPool = shuffleArray(allQuestions.filter((q) => !excludeSet.has(q.id)));
+  const remainingPool = shuffleArray(allQuestions.filter((q) => excludeSet.has(q.id)));
+  return [...freshPool, ...remainingPool].slice(0, target).map((q) => q.id);
+}
+
+function evaluateGrade(percentage: number): {
+  grade: string;
+  shortLabel: string;
+  feedback: string;
+  badgeClass: string;
+  barClass: string;
+} {
+  if (percentage >= 85) {
+    return {
+      grade: "Sangat Baik (A)",
+      shortLabel: "Sangat Baik",
+      feedback: "Pemahamanmu sudah sangat mantap! Siap menghadapi ujian.",
+      badgeClass: "bg-emerald-100 text-emerald-800 border-emerald-200",
+      barClass: "bg-emerald-500",
+    };
+  }
+  if (percentage >= 70) {
+    return {
+      grade: "Baik (B)",
+      shortLabel: "Baik",
+      feedback: "Sudah bagus! Review sedikit poin yang masih salah agar makin sempurna.",
+      badgeClass: "bg-sky-100 text-sky-800 border-sky-200",
+      barClass: "bg-sky-500",
+    };
+  }
+  if (percentage >= 55) {
+    return {
+      grade: "Cukup (C)",
+      shortLabel: "Cukup",
+      feedback: "Mulai paham, coba latih Flashcard lalu klik Ganti Soal untuk latihan ulang.",
+      badgeClass: "bg-amber-100 text-amber-800 border-amber-200",
+      barClass: "bg-amber-400",
+    };
+  }
+  return {
+    grade: "Masih Kurang (D)",
+    shortLabel: "Masih Kurang",
+    feedback: "Yuk baca kembali Ringkasan Inti & ulangi Flashcard sebelum kuis lagi!",
+    badgeClass: "bg-rose-100 text-rose-800 border-rose-200",
+    barClass: "bg-rose-500",
+  };
+}
+
 export default function StudyBuddyTab({
   studySessions,
   onRefresh,
   onNotify,
 }: StudyBuddyTabProps) {
-  // Accordion: null = semua materi tertutup rapi (tidak memenuhi layar)
+  // Accordion: null = semua materi tertutup rapi
   const [expandedSessionId, setExpandedSessionId] = useState<string | null>(null);
   const [mode, setMode] = useState<StudyMode>("summary");
 
@@ -69,8 +146,14 @@ export default function StudyBuddyTab({
   const [onlyUnmastered, setOnlyUnmastered] = useState(false);
   const [savingMastery, setSavingMastery] = useState(false);
 
-  // Quiz state
+  // Quiz state (5 atau 10 soal + rotasi soal + riwayat penilaian)
+  const [quizSize, setQuizSize] = useState<QuizSize>(5);
+  const [activeQuestionIds, setActiveQuestionIds] = useState<string[]>([]);
   const [selectedAnswers, setSelectedAnswers] = useState<Record<string, number>>({});
+  const [roundNumber, setRoundNumber] = useState(1);
+  const [savedRoundKey, setSavedRoundKey] = useState<string>("");
+  const [savingAttempt, setSavingAttempt] = useState(false);
+  const [regeneratingQuiz, setRegeneratingQuiz] = useState(false);
 
   // Web AI generator modal state
   const [createOpen, setCreateOpen] = useState(false);
@@ -85,19 +168,30 @@ export default function StudyBuddyTab({
     [studySessions, expandedSessionId]
   );
 
-  function toggleSession(sessionId: string) {
-    if (expandedSessionId === sessionId) {
+  function initQuizForSession(session: StudySession, targetSize: QuizSize, excludeIds: string[] = []) {
+    const bank = session.quiz ?? [];
+    const picked = pickQuizIds(bank, targetSize, excludeIds);
+    setActiveQuestionIds(picked);
+    setSelectedAnswers({});
+    setRoundNumber((r) => r + 1);
+  }
+
+  function toggleSession(session: StudySession) {
+    if (expandedSessionId === session.id) {
       setExpandedSessionId(null);
       return;
     }
-    setExpandedSessionId(sessionId);
+    setExpandedSessionId(session.id);
     setMode("summary");
     setCardIndex(0);
     setIsFlipped(false);
     setOnlyUnmastered(false);
-    setSelectedAnswers({});
+    const defaultSize: QuizSize = (session.quiz?.length ?? 0) >= 10 ? 5 : 5;
+    setQuizSize(defaultSize);
+    initQuizForSession(session, defaultSize, []);
   }
 
+  // Flashcard computations
   const deck = useMemo(() => {
     if (!activeSession) return [];
     const cards = activeSession.flashcards ?? [];
@@ -111,6 +205,135 @@ export default function StudyBuddyTab({
     if (!activeSession) return 0;
     return (activeSession.flashcards ?? []).filter((c) => c.mastered).length;
   }, [activeSession]);
+
+  // Active quiz subset (5 atau 10 soal dari bank soal)
+  const displayedQuiz = useMemo(() => {
+    if (!activeSession) return [];
+    const bank = activeSession.quiz ?? [];
+    if (bank.length === 0) return [];
+    if (activeQuestionIds.length === 0) {
+      return bank.slice(0, Math.min(quizSize, bank.length));
+    }
+    const byId = new Map(bank.map((q) => [q.id, q]));
+    const mapped = activeQuestionIds
+      .map((id) => byId.get(id))
+      .filter((q): q is QuizQuestion => Boolean(q));
+    return mapped.length > 0 ? mapped : bank.slice(0, Math.min(quizSize, bank.length));
+  }, [activeSession, activeQuestionIds, quizSize]);
+
+  const answeredCount = displayedQuiz.reduce(
+    (acc, q) => acc + (selectedAnswers[q.id] !== undefined ? 1 : 0),
+    0
+  );
+  const correctCount = displayedQuiz.reduce(
+    (acc, q) => acc + (selectedAnswers[q.id] === q.correctIndex ? 1 : 0),
+    0
+  );
+  const isRoundComplete = displayedQuiz.length > 0 && answeredCount === displayedQuiz.length;
+  const currentPercentage =
+    displayedQuiz.length > 0 ? Math.round((correctCount / displayedQuiz.length) * 100) : 0;
+
+  async function saveQuizAttempt(
+    session: StudySession,
+    score: number,
+    total: number,
+    roundKey: string
+  ) {
+    if (savingAttempt || savedRoundKey === roundKey) return;
+    setSavedRoundKey(roundKey);
+    setSavingAttempt(true);
+
+    try {
+      const percentage = total > 0 ? Math.round((score / total) * 100) : 0;
+      const evalInfo = evaluateGrade(percentage);
+      const newAttempt: QuizAttempt = {
+        id: `att-${Date.now()}`,
+        score,
+        total,
+        percentage,
+        grade: evalInfo.grade,
+        created_at: new Date().toISOString(),
+      };
+      const existing = Array.isArray(session.quiz_attempts) ? session.quiz_attempts : [];
+      const updatedAttempts = [...existing, newAttempt].slice(-20);
+
+      const res = await fetch(`/api/study-sessions/${session.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ quiz_attempts: updatedAttempts }),
+      });
+      if (!res.ok) {
+        const json = await res.json();
+        throw new Error(json.error || "Gagal menyimpan nilai kuis.");
+      }
+
+      await onRefresh();
+      onNotify(`Nilai kuis ${percentage}% (${evalInfo.shortLabel}) tersimpan ke progres belajar!`);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : "Gagal menyimpan penilaian kuis.", "error");
+    } finally {
+      setSavingAttempt(false);
+    }
+  }
+
+  function handleSelectOption(session: StudySession, questionId: string, optionIndex: number) {
+    if (selectedAnswers[questionId] !== undefined) return;
+    const nextAnswers = { ...selectedAnswers, [questionId]: optionIndex };
+    setSelectedAnswers(nextAnswers);
+
+    // Cek apakah semua soal di ronde ini baru saja selesai dijawab
+    const nextAnsweredCount = displayedQuiz.reduce(
+      (acc, q) => acc + (nextAnswers[q.id] !== undefined ? 1 : 0),
+      0
+    );
+    if (displayedQuiz.length > 0 && nextAnsweredCount === displayedQuiz.length) {
+      const nextCorrect = displayedQuiz.reduce(
+        (acc, q) => acc + (nextAnswers[q.id] === q.correctIndex ? 1 : 0),
+        0
+      );
+      const roundKey = `${session.id}-r${roundNumber}`;
+      void saveQuizAttempt(session, nextCorrect, displayedQuiz.length, roundKey);
+    }
+  }
+
+  function handleSwitchQuizSize(session: StudySession, newSize: QuizSize) {
+    setQuizSize(newSize);
+    initQuizForSession(session, newSize, []);
+  }
+
+  async function handleRegenerateQuizAI(session: StudySession, desiredSize: QuizSize = quizSize) {
+    setRegeneratingQuiz(true);
+    try {
+      const res = await fetch(`/api/study-sessions/${session.id}/quiz`, {
+        method: "POST",
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || "Gagal membuat soal kuis baru.");
+
+      const updatedSession = json.data as StudySession;
+      await onRefresh();
+      initQuizForSession(updatedSession, desiredSize, []);
+      onNotify(
+        `Berhasil membuat ${updatedSession.quiz?.length ?? 10} soal baru dari Gemini AI!`
+      );
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : "Gagal membuat soal baru.", "error");
+    } finally {
+      setRegeneratingQuiz(false);
+    }
+  }
+
+  async function handleRefreshQuestions(session: StudySession) {
+    const bank = session.quiz ?? [];
+    // Jika mode 5 soal dan bank soal punya lebih dari 5 soal -> langsung tukar ke 5 soal berbeda tanpa menunggu AI!
+    if (quizSize === 5 && bank.length > 5) {
+      initQuizForSession(session, 5, displayedQuiz.map((q) => q.id));
+      onNotify("Soal diganti dengan 5 soal lain dari bank soal!");
+      return;
+    }
+    // Jika mode 10 soal atau bank soal <= 5 -> panggil Gemini AI untuk menghasilkan 10 soal benar-benar baru!
+    await handleRegenerateQuizAI(session, quizSize);
+  }
 
   async function handleSetMastery(cardId: string, mastered: boolean) {
     if (!activeSession) return;
@@ -216,10 +439,12 @@ export default function StudyBuddyTab({
       setGenFile(null);
       await onRefresh();
       if (json.data?.id) {
-        setExpandedSessionId(json.data.id);
+        const created = json.data as StudySession;
+        setExpandedSessionId(created.id);
         setMode("summary");
+        initQuizForSession(created, 5, []);
       }
-      onNotify("Ringkasan, Flashcard, dan Mini Quiz siap dipelajari!");
+      onNotify("Ringkasan, Flashcard, dan 10 soal Mini Quiz siap dipelajari!");
     } catch (err) {
       onNotify(err instanceof Error ? err.message : "Gagal memproses materi.", "error");
     } finally {
@@ -227,13 +452,6 @@ export default function StudyBuddyTab({
       setGenStatusText("Memproses AI...");
     }
   }
-
-  // Quiz calculations for currently expanded session
-  const quizList = activeSession?.quiz ?? [];
-  const answeredCount = Object.keys(selectedAnswers).length;
-  const correctCount = quizList.reduce((acc, q) => {
-    return acc + (selectedAnswers[q.id] === q.correctIndex ? 1 : 0);
-  }, 0);
 
   return (
     <div className="space-y-6">
@@ -251,7 +469,7 @@ export default function StudyBuddyTab({
               Ruang Belajar Interaktif
             </h2>
             <p className="text-sm text-slate-600 mt-0.5">
-              Klik tanda panah pada materi untuk membuka atau menutup Ringkasan, Flashcard 3D, dan Mini Quiz agar layar tetap rapi.
+              Klik panah pada materi untuk membuka atau menutup Ringkasan, Flashcard 3D, dan Mini Quiz (5 atau 10 soal + pelacak perkembangan nilai).
             </p>
           </div>
 
@@ -314,7 +532,22 @@ export default function StudyBuddyTab({
             const totalCards = session.flashcards?.length ?? 0;
             const doneCards = (session.flashcards ?? []).filter((c) => c.mastered).length;
             const totalSummary = session.summary?.length ?? 0;
-            const totalQuiz = session.quiz?.length ?? 0;
+            const totalQuizBank = session.quiz?.length ?? 0;
+            const attempts = Array.isArray(session.quiz_attempts) ? session.quiz_attempts : [];
+            const bestScore =
+              attempts.length > 0 ? Math.max(...attempts.map((a) => a.percentage)) : null;
+            const avgScore =
+              attempts.length > 0
+                ? Math.round(
+                    attempts.reduce((sum, a) => sum + a.percentage, 0) / attempts.length
+                  )
+                : null;
+            const latestAttempt = attempts.length > 0 ? attempts[attempts.length - 1] : null;
+            const prevAttempt = attempts.length > 1 ? attempts[attempts.length - 2] : null;
+            const trendDiff =
+              latestAttempt && prevAttempt
+                ? latestAttempt.percentage - prevAttempt.percentage
+                : null;
             const { label: sourceLabel, Icon: SourceIcon } = getSourceBadge(session.source_type);
 
             return (
@@ -328,13 +561,13 @@ export default function StudyBuddyTab({
               >
                 {/* Header kartu (klik judul atau tombol panah untuk buka/tutup) */}
                 <div
-                  onClick={() => toggleSession(session.id)}
+                  onClick={() => toggleSession(session)}
                   role="button"
                   tabIndex={0}
                   onKeyDown={(e) => {
                     if (e.key === "Enter" || e.key === " ") {
                       e.preventDefault();
-                      toggleSession(session.id);
+                      toggleSession(session);
                     }
                   }}
                   className={`p-4 sm:p-5 flex items-center justify-between gap-3 cursor-pointer select-none transition ${
@@ -354,8 +587,18 @@ export default function StudyBuddyTab({
                       </span>
                       <span className="text-slate-400">•</span>
                       <span className="font-semibold text-sky-700">
-                        {totalSummary} poin • Hafal {doneCards}/{totalCards} • {totalQuiz} quiz
+                        {totalSummary} poin • Hafal {doneCards}/{totalCards} • {totalQuizBank} bank soal
                       </span>
+                      {bestScore !== null && (
+                        <span
+                          className={`inline-flex items-center gap-1 font-bold px-2.5 py-0.5 rounded-full border ${
+                            evaluateGrade(bestScore).badgeClass
+                          }`}
+                        >
+                          <BarChart3 className="w-3 h-3" />
+                          Nilai terbaik: {bestScore}%
+                        </span>
+                      )}
                     </div>
 
                     <h3 className="font-display text-lg sm:text-xl font-bold text-slate-900 mt-1.5 leading-snug">
@@ -382,7 +625,7 @@ export default function StudyBuddyTab({
                       aria-label={isOpen ? "Tutup materi" : "Buka materi"}
                       onClick={(e) => {
                         e.stopPropagation();
-                        toggleSession(session.id);
+                        toggleSession(session);
                       }}
                       className={`inline-flex items-center gap-1.5 rounded-2xl px-3.5 py-2 text-xs font-bold border transition ${
                         isOpen
@@ -642,43 +885,245 @@ export default function StudyBuddyTab({
                       </div>
                     )}
 
-                    {/* MODE 3: MINI QUIZ */}
+                    {/* MODE 3: MINI QUIZ (5 / 10 SOAL + GANTI SOAL + PENILAIAN PERKEMBANGAN) */}
                     {mode === "quiz" && (
                       <div className="mt-6 space-y-5">
-                        <div className="rounded-2xl border border-sky-200 bg-sky-50/80 p-4 flex flex-wrap items-center justify-between gap-3">
-                          <div>
-                            <p className="text-xs font-bold uppercase tracking-wider text-sky-700">
-                              Skor Mini Quiz
-                            </p>
-                            <p className="font-display text-lg font-bold text-slate-900">
-                              {correctCount} / {quizList.length} Benar{" "}
-                              {answeredCount === quizList.length && quizList.length > 0 && (
-                                <span className="text-sky-600">
-                                  ({Math.round((correctCount / quizList.length) * 100)}%)
+                        {/* Kontrol Jumlah Soal (5 / 10) + Tombol Ganti Soal & Buat 10 Soal Baru AI */}
+                        <div className="rounded-2xl border border-sky-200 bg-sky-50/70 p-4 flex flex-col md:flex-row md:items-center justify-between gap-3">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-xs font-bold uppercase tracking-wider text-sky-800 mr-1">
+                              Jumlah Soal:
+                            </span>
+                            <div className="inline-flex rounded-xl bg-white p-1 border border-sky-200">
+                              {([5, 10] as const).map((sz) => (
+                                <button
+                                  key={sz}
+                                  type="button"
+                                  disabled={regeneratingQuiz}
+                                  onClick={() => handleSwitchQuizSize(session, sz)}
+                                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition ${
+                                    quizSize === sz
+                                      ? "bg-sky-500 text-white shadow-sm"
+                                      : "text-slate-600 hover:text-sky-700"
+                                  }`}
+                                >
+                                  {sz} Soal
+                                </button>
+                              ))}
+                            </div>
+                            <span className="text-xs text-slate-500">
+                              (Bank: {totalQuizBank} soal)
+                            </span>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              disabled={regeneratingQuiz}
+                              onClick={() => handleRefreshQuestions(session)}
+                              className="inline-flex items-center gap-1.5 rounded-xl bg-white border border-sky-300 hover:bg-sky-100 disabled:opacity-50 text-sky-800 text-xs font-bold px-3.5 py-2 transition"
+                            >
+                              {regeneratingQuiz ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <Shuffle className="w-3.5 h-3.5" />
+                              )}
+                              Ganti Soal
+                            </button>
+
+                            <button
+                              type="button"
+                              disabled={regeneratingQuiz}
+                              onClick={() => handleRegenerateQuizAI(session, quizSize)}
+                              className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-sky-500 to-blue-500 hover:from-sky-600 hover:to-blue-600 disabled:opacity-50 text-white text-xs font-bold px-3.5 py-2 shadow-sm transition"
+                            >
+                              {regeneratingQuiz ? (
+                                <>
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                  Membuat 10 Soal...
+                                </>
+                              ) : (
+                                <>
+                                  <RefreshCw className="w-3.5 h-3.5" />
+                                  Buat 10 Soal Baru (AI)
+                                </>
+                              )}
+                            </button>
+                          </div>
+                        </div>
+
+                        {/* Info jika bank soal materi lama < 10 soal */}
+                        {totalQuizBank < 10 && (
+                          <div className="rounded-2xl border border-amber-200 bg-amber-50/80 px-4 py-3 text-xs sm:text-sm text-amber-900 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                            <span>
+                              Materi lama ini baru memiliki <strong>{totalQuizBank} soal</strong>. Klik{" "}
+                              <strong>Buat 10 Soal Baru (AI)</strong> agar bisa latihan 10 soal atau acak 5 soal berbeda!
+                            </span>
+                          </div>
+                        )}
+
+                        {/* Panel Penilaian & Perkembangan Belajar */}
+                        {attempts.length > 0 && (
+                          <div className="rounded-2xl border border-sky-200/90 bg-gradient-to-br from-white via-sky-50/40 to-blue-50/50 p-4 sm:p-5 space-y-4">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex items-center gap-2">
+                                <BarChart3 className="w-4 h-4 text-sky-600" />
+                                <h4 className="font-display font-bold text-slate-900 text-sm sm:text-base">
+                                  Perkembangan Nilai Belajarmu
+                                </h4>
+                              </div>
+
+                              {trendDiff !== null && (
+                                <span
+                                  className={`inline-flex items-center gap-1 text-xs font-bold px-2.5 py-1 rounded-full ${
+                                    trendDiff > 0
+                                      ? "bg-emerald-100 text-emerald-800"
+                                      : trendDiff < 0
+                                      ? "bg-rose-100 text-rose-800"
+                                      : "bg-sky-100 text-sky-800"
+                                  }`}
+                                >
+                                  {trendDiff > 0 ? (
+                                    <>
+                                      <TrendingUp className="w-3.5 h-3.5" />
+                                      Meningkat +{trendDiff}% dari sebelumnya
+                                    </>
+                                  ) : trendDiff < 0 ? (
+                                    <>
+                                      <TrendingDown className="w-3.5 h-3.5" />
+                                      Turun {trendDiff}% dari sebelumnya
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Minus className="w-3.5 h-3.5" />
+                                      Stabil dibanding sebelumnya
+                                    </>
+                                  )}
                                 </span>
                               )}
+                            </div>
+
+                            {/* 3 Metrik Ringkas */}
+                            <div className="grid grid-cols-3 gap-2.5">
+                              <div className="rounded-xl bg-white border border-sky-100 p-3 text-center">
+                                <p className="text-[11px] font-semibold text-slate-500">
+                                  Total Latihan
+                                </p>
+                                <p className="font-display text-lg font-bold text-slate-900">
+                                  {attempts.length}x
+                                </p>
+                              </div>
+                              <div className="rounded-xl bg-white border border-sky-100 p-3 text-center">
+                                <p className="text-[11px] font-semibold text-slate-500">
+                                  Skor Terbaik
+                                </p>
+                                <p className="font-display text-lg font-bold text-emerald-600">
+                                  {bestScore}%
+                                </p>
+                              </div>
+                              <div className="rounded-xl bg-white border border-sky-100 p-3 text-center">
+                                <p className="text-[11px] font-semibold text-slate-500">
+                                  Rata-rata
+                                </p>
+                                <p className="font-display text-lg font-bold text-sky-600">
+                                  {avgScore}%
+                                </p>
+                              </div>
+                            </div>
+
+                            {/* Grafik Batang Mini Perkembangan (8 percobaan terakhir) */}
+                            <div>
+                              <p className="text-[11px] font-semibold text-slate-500 mb-2">
+                                Tren Nilai Percobaan Terakhir:
+                              </p>
+                              <div className="flex items-end gap-2 h-24 rounded-xl bg-white border border-sky-100 p-3">
+                                {attempts.slice(-8).map((att, idx) => {
+                                  const evalMeta = evaluateGrade(att.percentage);
+                                  const attemptNum =
+                                    attempts.length > 8
+                                      ? attempts.length - 8 + idx + 1
+                                      : idx + 1;
+                                  return (
+                                    <div
+                                      key={att.id}
+                                      title={`#${attemptNum}: ${att.score}/${att.total} (${att.percentage}%) - ${att.grade}`}
+                                      className="flex-1 flex flex-col items-center justify-end h-full gap-1"
+                                    >
+                                      <span className="text-[10px] font-bold text-slate-600">
+                                        {att.percentage}%
+                                      </span>
+                                      <div className="w-full max-w-[34px] flex-1 flex items-end">
+                                        <div
+                                          className={`w-full rounded-t-lg transition-all ${evalMeta.barClass}`}
+                                          style={{
+                                            height: `${Math.max(12, att.percentage)}%`,
+                                          }}
+                                        />
+                                      </div>
+                                      <span className="text-[10px] text-slate-400">
+                                        #{attemptNum}
+                                      </span>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          </div>
+                        )}
+
+                        {/* Live Score & Evaluasi Ronde Saat Ini */}
+                        <div
+                          className={`rounded-2xl border p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                            isRoundComplete
+                              ? "border-sky-300 bg-gradient-to-r from-sky-50 via-white to-blue-50"
+                              : "border-sky-200 bg-white"
+                          }`}
+                        >
+                          <div>
+                            <p className="text-xs font-bold uppercase tracking-wider text-sky-700">
+                              Skor Sesi Ini ({answeredCount}/{displayedQuiz.length} terjawab)
                             </p>
+                            <div className="flex flex-wrap items-center gap-2 mt-0.5">
+                              <p className="font-display text-xl font-bold text-slate-900">
+                                {correctCount} / {displayedQuiz.length} Benar ({currentPercentage}%)
+                              </p>
+                              {isRoundComplete && (
+                                <span
+                                  className={`text-xs font-bold px-2.5 py-0.5 rounded-full border ${
+                                    evaluateGrade(currentPercentage).badgeClass
+                                  }`}
+                                >
+                                  {evaluateGrade(currentPercentage).grade}
+                                </span>
+                              )}
+                            </div>
+                            {isRoundComplete && (
+                              <p className="text-xs sm:text-sm text-slate-600 mt-1">
+                                {evaluateGrade(currentPercentage).feedback}
+                              </p>
+                            )}
                           </div>
 
                           {answeredCount > 0 && (
                             <button
                               type="button"
-                              onClick={() => setSelectedAnswers({})}
-                              className="inline-flex items-center gap-1.5 rounded-xl bg-white border border-sky-200 hover:bg-sky-100 text-sky-700 text-xs font-bold px-3.5 py-2 transition"
+                              onClick={() => handleRefreshQuestions(session)}
+                              className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-sky-500 hover:bg-sky-600 text-white text-xs font-bold px-4 py-2.5 transition shrink-0"
                             >
-                              <RotateCw className="w-3.5 h-3.5" />
-                              Ulangi Quiz
+                              <Shuffle className="w-3.5 h-3.5" />
+                              {isRoundComplete ? "Latihan Lagi (Ganti Soal)" : "Acak & Ulangi"}
                             </button>
                           )}
                         </div>
 
-                        {quizList.length === 0 ? (
+                        {/* Daftar Soal Pilihan Ganda */}
+                        {displayedQuiz.length === 0 ? (
                           <p className="text-sm text-slate-500">
-                            Belum ada soal kuis untuk materi ini.
+                            Belum ada soal kuis untuk materi ini. Klik <strong>Buat 10 Soal Baru (AI)</strong>.
                           </p>
                         ) : (
                           <div className="space-y-4">
-                            {quizList.map((q, qIdx) => {
+                            {displayedQuiz.map((q, qIdx) => {
                               const chosen = selectedAnswers[q.id];
                               const isAnswered = chosen !== undefined;
                               const isCorrect = chosen === q.correctIndex;
@@ -717,10 +1162,7 @@ export default function StudyBuddyTab({
                                           type="button"
                                           disabled={isAnswered}
                                           onClick={() =>
-                                            setSelectedAnswers((prev) => ({
-                                              ...prev,
-                                              [q.id]: optIdx,
-                                            }))
+                                            handleSelectOption(session, q.id, optIdx)
                                           }
                                           className={`w-full text-left rounded-xl border px-3.5 py-2.5 text-sm flex items-center justify-between gap-2 transition ${optionStyle}`}
                                         >
