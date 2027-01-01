@@ -268,15 +268,10 @@ export default function StudyBuddyTab({
         <div className="mt-4 rounded-2xl border border-sky-200/80 bg-sky-50/75 px-4 py-3 text-xs sm:text-sm text-sky-950 flex items-start gap-2.5">
           <Send className="w-4 h-4 text-sky-600 mt-0.5 shrink-0" />
           <div>
-            <span className="font-semibold">Kirim via Bot Telegram:</span> kirim{" "}
-            <strong>file PPTX / PDF</strong> atau <strong>foto papan tulis</strong> dengan caption{" "}
-            <code className="px-1.5 py-0.5 rounded bg-white border border-sky-200 font-mono text-xs">
-              /study Judul Topik
-            </code>{" "}
-            atau kirim teks{" "}
-            <code className="px-1.5 py-0.5 rounded bg-white border border-sky-200 font-mono text-xs">
-              /study [teks materi panjang]
-            </code>
+            <span className="font-semibold">Kirim via Bot Telegram (Tanpa Ribet Ketik Command):</span>{" "}
+            langsung kirim <strong>file PPTX / PDF</strong>, <strong>foto papan tulis</strong>, atau{" "}
+            <strong>teks panjang</strong> ke bot, lalu klik tombol{" "}
+            <strong>🧠 Olah di Study Buddy AI (Tab 3)</strong>!
           </div>
         </div>
       </section>

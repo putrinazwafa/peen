@@ -136,6 +136,25 @@ ALTER TABLE public.materials ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.study_sessions ENABLE ROW LEVEL SECURITY;
 
 -- ============================================================================
+-- 6B. Tabel telegram_sessions (State menu interaktif Bot Telegram)
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS public.telegram_sessions (
+  chat_id TEXT PRIMARY KEY,
+  mode TEXT NOT NULL DEFAULT 'idle' CHECK (
+    mode IN ('idle', 'awaiting_material_input', 'awaiting_study_input', 'choosing_destination', 'choosing_course')
+  ),
+  selected_course_id UUID REFERENCES public.courses(id) ON DELETE SET NULL,
+  pending_payload JSONB NOT NULL DEFAULT '{}'::jsonb,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TRIGGER set_telegram_sessions_updated_at
+  BEFORE UPDATE ON public.telegram_sessions
+  FOR EACH ROW EXECUTE FUNCTION public.handle_updated_at();
+
+ALTER TABLE public.telegram_sessions ENABLE ROW LEVEL SECURITY;
+
+-- ============================================================================
 -- 7. Fungsi RPC opsional untuk Reset Semester secara atomik
 --    Menghapus semua courses (otomatis cascade ke todos & materials)
 --    Note: study_sessions tetap dipertahankan (course_id -> NULL) kecuali

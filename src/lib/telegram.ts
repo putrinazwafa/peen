@@ -1,5 +1,36 @@
 const TELEGRAM_API_BASE = "https://api.telegram.org";
 
+export interface InlineKeyboardButton {
+  text: string;
+  callback_data: string;
+}
+
+export interface InlineKeyboardMarkup {
+  inline_keyboard: InlineKeyboardButton[][];
+}
+
+export interface ReplyKeyboardMarkup {
+  keyboard: Array<Array<{ text: string }>>;
+  resize_keyboard?: boolean;
+  is_persistent?: boolean;
+}
+
+export type TelegramReplyMarkup = InlineKeyboardMarkup | ReplyKeyboardMarkup;
+
+export const BTN_MATERI = "📚 Simpan Materi (Tab 2)";
+export const BTN_STUDY = "🧠 Study Buddy AI (Tab 3)";
+export const BTN_DEADLINE = "⏰ Cek Deadline";
+export const BTN_JADWAL = "📅 Jadwal Kuliah";
+
+export const MAIN_MENU_KEYBOARD: ReplyKeyboardMarkup = {
+  keyboard: [
+    [{ text: BTN_MATERI }, { text: BTN_STUDY }],
+    [{ text: BTN_DEADLINE }, { text: BTN_JADWAL }],
+  ],
+  resize_keyboard: true,
+  is_persistent: true,
+};
+
 function getBotToken(): string {
   const token = process.env.TELEGRAM_BOT_TOKEN;
   if (!token) {
@@ -26,7 +57,6 @@ export function isAuthorizedTelegramChat(chatId: number | string | undefined): b
 export function isValidTelegramSecret(headerValue: string | null): boolean {
   const expected = process.env.TELEGRAM_WEBHOOK_SECRET?.trim();
   if (!expected) {
-    // Jika secret tidak diatur, lewati pemeriksaan header (tetap dilindungi oleh TELEGRAM_CHAT_ID)
     return true;
   }
   return headerValue === expected;
@@ -34,24 +64,70 @@ export function isValidTelegramSecret(headerValue: string | null): boolean {
 
 export async function sendTelegramMessage(
   chatId: number | string,
-  htmlText: string
+  htmlText: string,
+  replyMarkup?: TelegramReplyMarkup
 ): Promise<void> {
   const token = getBotToken();
+  const payload: Record<string, unknown> = {
+    chat_id: chatId,
+    text: htmlText,
+    parse_mode: "HTML",
+    disable_web_page_preview: true,
+  };
+  if (replyMarkup) {
+    payload.reply_markup = replyMarkup;
+  }
+
   const res = await fetch(`${TELEGRAM_API_BASE}/bot${token}/sendMessage`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      chat_id: chatId,
-      text: htmlText,
-      parse_mode: "HTML",
-      disable_web_page_preview: true,
-    }),
+    body: JSON.stringify(payload),
   });
 
   if (!res.ok) {
     const errText = await res.text();
     throw new Error(`Telegram sendMessage gagal (${res.status}): ${errText}`);
   }
+}
+
+export async function editTelegramMessage(
+  chatId: number | string,
+  messageId: number,
+  htmlText: string,
+  replyMarkup?: InlineKeyboardMarkup
+): Promise<void> {
+  const token = getBotToken();
+  const payload: Record<string, unknown> = {
+    chat_id: chatId,
+    message_id: messageId,
+    text: htmlText,
+    parse_mode: "HTML",
+    disable_web_page_preview: true,
+  };
+  if (replyMarkup) {
+    payload.reply_markup = replyMarkup;
+  }
+
+  await fetch(`${TELEGRAM_API_BASE}/bot${token}/editMessageText`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function answerCallbackQuery(
+  callbackQueryId: string,
+  text?: string
+): Promise<void> {
+  const token = getBotToken();
+  await fetch(`${TELEGRAM_API_BASE}/bot${token}/answerCallbackQuery`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      callback_query_id: callbackQueryId,
+      text: text || undefined,
+    }),
+  });
 }
 
 export async function downloadTelegramFile(

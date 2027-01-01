@@ -13,13 +13,21 @@
 }
 
 /* ============================================================================
-   TAB 1: PINK PASTEL + MOTIF BUNGA HALUS (Estetik & Kontras Teks Tinggi)
+   TAB 1: PINK PASTEL + MOTIF BUNGA REALISTIS & PITA SATIN (Coquette Botanical)
    ============================================================================ */
 .theme-pink-floral {
-  background-color: #fff5f8;
+  background-color: #fdf2f6;
   background-image:
-    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120' viewBox='0 0 120 120'%3E%3Cg fill='none' fill-rule='evenodd'%3E%3Cg transform='translate(26 26)' opacity='0.28'%3E%3Ccircle cx='12' cy='4' r='5' fill='%23F472B6'/%3E%3Ccircle cx='20' cy='10' r='5' fill='%23F9A8D4'/%3E%3Ccircle cx='17' cy='19' r='5' fill='%23F472B6'/%3E%3Ccircle cx='7' cy='19' r='5' fill='%23F9A8D4'/%3E%3Ccircle cx='4' cy='10' r='5' fill='%23F472B6'/%3E%3Ccircle cx='12' cy='12' r='3.5' fill='%23FDE68A'/%3E%3C/g%3E%3Cg transform='translate(82 78) scale(0.8)' opacity='0.24'%3E%3Ccircle cx='12' cy='4' r='5' fill='%23FB7185'/%3E%3Ccircle cx='20' cy='10' r='5' fill='%23FBCFE8'/%3E%3Ccircle cx='17' cy='19' r='5' fill='%23FB7185'/%3E%3Ccircle cx='7' cy='19' r='5' fill='%23FBCFE8'/%3E%3Ccircle cx='4' cy='10' r='5' fill='%23FB7185'/%3E%3Ccircle cx='12' cy='12' r='3.5' fill='%23FEF08A'/%3E%3C/g%3E%3Ccircle cx='96' cy='24' r='2.5' fill='%23F9A8D4' opacity='0.35'/%3E%3Ccircle cx='22' cy='96' r='2' fill='%23F472B6' opacity='0.3'/%3E%3C/g%3E%3C/svg%3E"),
-    linear-gradient(155deg, #fff5f8 0%, #fce7f3 55%, #fff0f5 100%);
+    linear-gradient(
+      155deg,
+      rgba(255, 245, 249, 0.28) 0%,
+      rgba(252, 231, 243, 0.34) 55%,
+      rgba(255, 240, 246, 0.3) 100%
+    ),
+    url("/patterns/pink-floral-bows.jpg");
+  background-size: cover, 440px 440px;
+  background-repeat: no-repeat, repeat;
+  background-position: center, top left;
   background-attachment: fixed;
 }
 

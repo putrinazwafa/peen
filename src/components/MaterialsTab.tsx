@@ -234,14 +234,10 @@ export default function MaterialsTab({
         <div className="mb-5 rounded-2xl border border-[#E7D4BF] bg-[#FAF1E6]/90 px-4 py-3 text-xs sm:text-sm text-[#63412B] flex items-start gap-2.5">
           <Send className="w-4 h-4 text-[#8B5A3C] mt-0.5 shrink-0" />
           <div>
-            <span className="font-semibold">Input Otomatis dari Telegram:</span> kirim{" "}
-            <code className="px-1.5 py-0.5 rounded bg-white/80 border border-[#E2CBB2] text-[#5B3721] font-mono text-xs">
-              /materi Nama MK | Judul | Link GDrive
-            </code>{" "}
-            atau kirim langsung <strong>file PPT / PDF</strong> dengan caption{" "}
-            <code className="px-1.5 py-0.5 rounded bg-white/80 border border-[#E2CBB2] text-[#5B3721] font-mono text-xs">
-              /materi Nama MK | Judul Materi
-            </code>
+            <span className="font-semibold">Input Super Gampang dari Telegram:</span> cukup{" "}
+            <strong>langsung kirim file PPT/PDF atau link Google Drive</strong> ke bot (tanpa ketik{" "}
+            <code className="font-mono text-xs">/materi</code>), lalu klik tombol{" "}
+            <strong>📚 Simpan ke Materi (Tab 2)</strong> dan pilih Mata Kuliah-nya!
           </div>
         </div>
 
