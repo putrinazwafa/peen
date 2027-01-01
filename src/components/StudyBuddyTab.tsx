@@ -44,7 +44,9 @@ interface StudyBuddyTabProps {
 }
 
 type StudyMode = "summary" | "flashcards" | "quiz";
-type QuizSize = 5 | 10;
+type QuizSize = 5 | 10 | 25;
+
+const QUIZ_SIZES: QuizSize[] = [5, 10, 25];
 
 function getSourceBadge(sourceType: StudySession["source_type"]) {
   switch (sourceType) {
@@ -70,22 +72,26 @@ function shuffleArray<T>(items: T[]): T[] {
   return arr;
 }
 
-function pickQuizIds(
-  allQuestions: QuizQuestion[],
-  count: QuizSize,
-  excludeIds: string[] = []
-): string[] {
-  if (allQuestions.length === 0) return [];
-  const target = Math.min(count, allQuestions.length);
-
-  if (target >= allQuestions.length) {
-    return shuffleArray(allQuestions).map((q) => q.id);
+function loadSeenIds(sessionId: string): string[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const raw = window.localStorage.getItem(`student-os-seen-quiz-${sessionId}`);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.map(String) : [];
+  } catch {
+    return [];
   }
+}
 
-  const excludeSet = new Set(excludeIds);
-  const freshPool = shuffleArray(allQuestions.filter((q) => !excludeSet.has(q.id)));
-  const remainingPool = shuffleArray(allQuestions.filter((q) => excludeSet.has(q.id)));
-  return [...freshPool, ...remainingPool].slice(0, target).map((q) => q.id);
+function persistSeenIds(sessionId: string, ids: string[]): void {
+  if (typeof window === "undefined") return;
+  try {
+    const unique = Array.from(new Set(ids)).slice(-200);
+    window.localStorage.setItem(`student-os-seen-quiz-${sessionId}`, JSON.stringify(unique));
+  } catch {
+    // Abaikan jika storage penuh
+  }
 }
 
 function evaluateGrade(percentage: number): {
@@ -146,14 +152,15 @@ export default function StudyBuddyTab({
   const [onlyUnmastered, setOnlyUnmastered] = useState(false);
   const [savingMastery, setSavingMastery] = useState(false);
 
-  // Quiz state (5 atau 10 soal + rotasi soal + riwayat penilaian)
+  // Quiz state (5 / 10 / 25 soal + anti-pengulangan lintas ronde & lintas refresh)
   const [quizSize, setQuizSize] = useState<QuizSize>(5);
-  const [activeQuestionIds, setActiveQuestionIds] = useState<string[]>([]);
+  const [activeQuestions, setActiveQuestions] = useState<QuizQuestion[]>([]);
   const [selectedAnswers, setSelectedAnswers] = useState<Record<string, number>>({});
   const [roundNumber, setRoundNumber] = useState(1);
   const [savedRoundKey, setSavedRoundKey] = useState<string>("");
   const [savingAttempt, setSavingAttempt] = useState(false);
   const [regeneratingQuiz, setRegeneratingQuiz] = useState(false);
+  const [regenLabel, setRegenLabel] = useState("Membuat soal baru...");
 
   // Web AI generator modal state
   const [createOpen, setCreateOpen] = useState(false);
@@ -168,12 +175,83 @@ export default function StudyBuddyTab({
     [studySessions, expandedSessionId]
   );
 
-  function initQuizForSession(session: StudySession, targetSize: QuizSize, excludeIds: string[] = []) {
-    const bank = session.quiz ?? [];
-    const picked = pickQuizIds(bank, targetSize, excludeIds);
-    setActiveQuestionIds(picked);
+  function activateQuestionBatch(sessionId: string, batch: QuizQuestion[]) {
+    setActiveQuestions(batch);
     setSelectedAnswers({});
     setRoundNumber((r) => r + 1);
+    const prevSeen = loadSeenIds(sessionId);
+    persistSeenIds(sessionId, [...prevSeen, ...batch.map((q) => q.id)]);
+  }
+
+  /**
+   * Memanggil Gemini AI untuk membuat tepat `count` (5, 10, atau 25) soal BARU
+   * yang 100% berbeda dari seluruh soal sebelumnya.
+   */
+  async function generateFreshBatchFromAI(session: StudySession, count: QuizSize) {
+    setRegeneratingQuiz(true);
+    setRegenLabel(`Membuat ${count} soal baru (AI)...`);
+    try {
+      const existingTexts = [
+        ...(session.quiz ?? []).map((q) => q.question),
+        ...activeQuestions.map((q) => q.question),
+      ];
+
+      const res = await fetch(`/api/study-sessions/${session.id}/quiz`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          count,
+          excludeQuestions: existingTexts,
+        }),
+      });
+      const json = (await res.json()) as {
+        data?: StudySession;
+        freshQuestions?: QuizQuestion[];
+        error?: string;
+      };
+      if (!res.ok) throw new Error(json.error || "Gagal membuat soal kuis baru.");
+
+      const fresh = json.freshQuestions ?? [];
+      await onRefresh();
+      if (fresh.length > 0) {
+        activateQuestionBatch(session.id, fresh.slice(0, count));
+      }
+      onNotify(`${fresh.length} soal baru (100% berbeda) siap dikerjakan!`);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : "Gagal membuat soal baru.", "error");
+    } finally {
+      setRegeneratingQuiz(false);
+    }
+  }
+
+  /**
+   * Mengambil `targetSize` soal yang BELUM PERNAH dikerjakan dari bank soal.
+   * Jika sisa soal yang belum pernah dilihat kurang dari `targetSize`,
+   * otomatis memanggil Gemini AI agar tidak ada soal yang berulang!
+   */
+  async function loadNextNonRepeatingQuestions(
+    session: StudySession,
+    targetSize: QuizSize,
+    forceFreshAI = false
+  ) {
+    if (forceFreshAI) {
+      await generateFreshBatchFromAI(session, targetSize);
+      return;
+    }
+
+    const bank = session.quiz ?? [];
+    const seenSet = new Set(loadSeenIds(session.id));
+    const unseen = shuffleArray(bank.filter((q) => !seenSet.has(q.id)));
+
+    if (unseen.length >= targetSize) {
+      const picked = unseen.slice(0, targetSize);
+      activateQuestionBatch(session.id, picked);
+      onNotify(`Menampilkan ${picked.length} soal baru yang belum pernah kamu kerjakan!`);
+      return;
+    }
+
+    // Soal baru di bank sudah habis (atau kurang untuk mode 10/25) -> otomatis buat soal baru via AI!
+    await generateFreshBatchFromAI(session, targetSize);
   }
 
   function toggleSession(session: StudySession) {
@@ -186,9 +264,27 @@ export default function StudyBuddyTab({
     setCardIndex(0);
     setIsFlipped(false);
     setOnlyUnmastered(false);
-    const defaultSize: QuizSize = (session.quiz?.length ?? 0) >= 10 ? 5 : 5;
-    setQuizSize(defaultSize);
-    initQuizForSession(session, defaultSize, []);
+    setQuizSize(5);
+
+    // Saat membuka materi, siapkan 5 soal yang belum pernah dilihat (jika ada di bank)
+    const bank = session.quiz ?? [];
+    const seenSet = new Set(loadSeenIds(session.id));
+    const unseen = shuffleArray(bank.filter((q) => !seenSet.has(q.id)));
+    if (unseen.length >= 5) {
+      activateQuestionBatch(session.id, unseen.slice(0, 5));
+    } else if (bank.length > 0) {
+      // Tampilkan dulu yang ada (unseen diprioritaskan), lalu tombol Ganti Soal akan otomatis generate baru
+      const initial = [...unseen, ...shuffleArray(bank.filter((q) => seenSet.has(q.id)))].slice(
+        0,
+        Math.min(5, bank.length)
+      );
+      setActiveQuestions(initial);
+      setSelectedAnswers({});
+      setRoundNumber((r) => r + 1);
+    } else {
+      setActiveQuestions([]);
+      setSelectedAnswers({});
+    }
   }
 
   // Flashcard computations
@@ -206,21 +302,7 @@ export default function StudyBuddyTab({
     return (activeSession.flashcards ?? []).filter((c) => c.mastered).length;
   }, [activeSession]);
 
-  // Active quiz subset (5 atau 10 soal dari bank soal)
-  const displayedQuiz = useMemo(() => {
-    if (!activeSession) return [];
-    const bank = activeSession.quiz ?? [];
-    if (bank.length === 0) return [];
-    if (activeQuestionIds.length === 0) {
-      return bank.slice(0, Math.min(quizSize, bank.length));
-    }
-    const byId = new Map(bank.map((q) => [q.id, q]));
-    const mapped = activeQuestionIds
-      .map((id) => byId.get(id))
-      .filter((q): q is QuizQuestion => Boolean(q));
-    return mapped.length > 0 ? mapped : bank.slice(0, Math.min(quizSize, bank.length));
-  }, [activeSession, activeQuestionIds, quizSize]);
-
+  const displayedQuiz = activeQuestions;
   const answeredCount = displayedQuiz.reduce(
     (acc, q) => acc + (selectedAnswers[q.id] !== undefined ? 1 : 0),
     0
@@ -281,7 +363,6 @@ export default function StudyBuddyTab({
     const nextAnswers = { ...selectedAnswers, [questionId]: optionIndex };
     setSelectedAnswers(nextAnswers);
 
-    // Cek apakah semua soal di ronde ini baru saja selesai dijawab
     const nextAnsweredCount = displayedQuiz.reduce(
       (acc, q) => acc + (nextAnswers[q.id] !== undefined ? 1 : 0),
       0
@@ -296,43 +377,9 @@ export default function StudyBuddyTab({
     }
   }
 
-  function handleSwitchQuizSize(session: StudySession, newSize: QuizSize) {
+  async function handleSwitchQuizSize(session: StudySession, newSize: QuizSize) {
     setQuizSize(newSize);
-    initQuizForSession(session, newSize, []);
-  }
-
-  async function handleRegenerateQuizAI(session: StudySession, desiredSize: QuizSize = quizSize) {
-    setRegeneratingQuiz(true);
-    try {
-      const res = await fetch(`/api/study-sessions/${session.id}/quiz`, {
-        method: "POST",
-      });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error || "Gagal membuat soal kuis baru.");
-
-      const updatedSession = json.data as StudySession;
-      await onRefresh();
-      initQuizForSession(updatedSession, desiredSize, []);
-      onNotify(
-        `Berhasil membuat ${updatedSession.quiz?.length ?? 10} soal baru dari Gemini AI!`
-      );
-    } catch (err) {
-      onNotify(err instanceof Error ? err.message : "Gagal membuat soal baru.", "error");
-    } finally {
-      setRegeneratingQuiz(false);
-    }
-  }
-
-  async function handleRefreshQuestions(session: StudySession) {
-    const bank = session.quiz ?? [];
-    // Jika mode 5 soal dan bank soal punya lebih dari 5 soal -> langsung tukar ke 5 soal berbeda tanpa menunggu AI!
-    if (quizSize === 5 && bank.length > 5) {
-      initQuizForSession(session, 5, displayedQuiz.map((q) => q.id));
-      onNotify("Soal diganti dengan 5 soal lain dari bank soal!");
-      return;
-    }
-    // Jika mode 10 soal atau bank soal <= 5 -> panggil Gemini AI untuk menghasilkan 10 soal benar-benar baru!
-    await handleRegenerateQuizAI(session, quizSize);
+    await loadNextNonRepeatingQuestions(session, newSize, false);
   }
 
   async function handleSetMastery(cardId: string, mastered: boolean) {
@@ -442,9 +489,10 @@ export default function StudyBuddyTab({
         const created = json.data as StudySession;
         setExpandedSessionId(created.id);
         setMode("summary");
-        initQuizForSession(created, 5, []);
+        setQuizSize(5);
+        activateQuestionBatch(created.id, (created.quiz ?? []).slice(0, 5));
       }
-      onNotify("Ringkasan, Flashcard, dan 10 soal Mini Quiz siap dipelajari!");
+      onNotify("Ringkasan, Flashcard, dan Mini Quiz siap dipelajari!");
     } catch (err) {
       onNotify(err instanceof Error ? err.message : "Gagal memproses materi.", "error");
     } finally {
@@ -469,7 +517,7 @@ export default function StudyBuddyTab({
               Ruang Belajar Interaktif
             </h2>
             <p className="text-sm text-slate-600 mt-0.5">
-              Klik panah pada materi untuk membuka atau menutup Ringkasan, Flashcard 3D, dan Mini Quiz (5 atau 10 soal + pelacak perkembangan nilai).
+              Klik panah pada materi untuk membuka atau menutup Ringkasan, Flashcard 3D, dan Mini Quiz (5, 10, atau 25 soal anti-pengulangan).
             </p>
           </div>
 
@@ -489,7 +537,7 @@ export default function StudyBuddyTab({
             <span className="font-semibold">Kirim via Bot Telegram:</span>{" "}
             langsung kirim <strong>file PPTX / PDF</strong>, <strong>foto papan tulis</strong>, atau{" "}
             <strong>teks panjang</strong> ke bot, lalu klik tombol{" "}
-            <strong>🧠 Olah di Study Buddy AI</strong>!
+            <strong>🧠 Olah di Study Buddy AI</strong> atau <strong>✨ Keduanya</strong>!
           </div>
         </div>
       </section>
@@ -512,14 +560,14 @@ export default function StudyBuddyTab({
       ) : (
         <div className="space-y-4">
           <div className="flex items-center justify-between px-1">
-            <p className="text-xs font-bold uppercase tracking-wider text-sky-800">
+            <p className="text-xs font-bold uppercase tracking-wider text-sky-900">
               Koleksi Materi Belajar ({studySessions.length})
             </p>
             {expandedSessionId && (
               <button
                 type="button"
                 onClick={() => setExpandedSessionId(null)}
-                className="inline-flex items-center gap-1 text-xs font-semibold text-sky-700 hover:text-sky-900 bg-white/85 border border-sky-200 px-3 py-1.5 rounded-xl transition"
+                className="inline-flex items-center gap-1 text-xs font-semibold text-sky-700 hover:text-sky-900 bg-white/90 border border-sky-200 px-3 py-1.5 rounded-xl transition"
               >
                 <ChevronUp className="w-3.5 h-3.5" />
                 Tutup Materi
@@ -885,22 +933,22 @@ export default function StudyBuddyTab({
                       </div>
                     )}
 
-                    {/* MODE 3: MINI QUIZ (5 / 10 SOAL + GANTI SOAL + PENILAIAN PERKEMBANGAN) */}
+                    {/* MODE 3: MINI QUIZ (5 / 10 / 25 SOAL + ANTI-PENGULANGAN + PENILAIAN) */}
                     {mode === "quiz" && (
                       <div className="mt-6 space-y-5">
-                        {/* Kontrol Jumlah Soal (5 / 10) + Tombol Ganti Soal & Buat 10 Soal Baru AI */}
+                        {/* Kontrol Jumlah Soal (5 / 10 / 25) + Tombol Ganti Soal Anti-Pengulangan */}
                         <div className="rounded-2xl border border-sky-200 bg-sky-50/70 p-4 flex flex-col md:flex-row md:items-center justify-between gap-3">
                           <div className="flex flex-wrap items-center gap-2">
                             <span className="text-xs font-bold uppercase tracking-wider text-sky-800 mr-1">
                               Jumlah Soal:
                             </span>
                             <div className="inline-flex rounded-xl bg-white p-1 border border-sky-200">
-                              {([5, 10] as const).map((sz) => (
+                              {QUIZ_SIZES.map((sz) => (
                                 <button
                                   key={sz}
                                   type="button"
                                   disabled={regeneratingQuiz}
-                                  onClick={() => handleSwitchQuizSize(session, sz)}
+                                  onClick={() => void handleSwitchQuizSize(session, sz)}
                                   className={`px-3 py-1.5 rounded-lg text-xs font-bold transition ${
                                     quizSize === sz
                                       ? "bg-sky-500 text-white shadow-sm"
@@ -920,7 +968,9 @@ export default function StudyBuddyTab({
                             <button
                               type="button"
                               disabled={regeneratingQuiz}
-                              onClick={() => handleRefreshQuestions(session)}
+                              onClick={() =>
+                                void loadNextNonRepeatingQuestions(session, quizSize, false)
+                              }
                               className="inline-flex items-center gap-1.5 rounded-xl bg-white border border-sky-300 hover:bg-sky-100 disabled:opacity-50 text-sky-800 text-xs font-bold px-3.5 py-2 transition"
                             >
                               {regeneratingQuiz ? (
@@ -928,37 +978,42 @@ export default function StudyBuddyTab({
                               ) : (
                                 <Shuffle className="w-3.5 h-3.5" />
                               )}
-                              Ganti Soal
+                              Ganti Soal (Tanpa Ulang)
                             </button>
 
                             <button
                               type="button"
                               disabled={regeneratingQuiz}
-                              onClick={() => handleRegenerateQuizAI(session, quizSize)}
+                              onClick={() =>
+                                void loadNextNonRepeatingQuestions(session, quizSize, true)
+                              }
                               className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-sky-500 to-blue-500 hover:from-sky-600 hover:to-blue-600 disabled:opacity-50 text-white text-xs font-bold px-3.5 py-2 shadow-sm transition"
                             >
                               {regeneratingQuiz ? (
                                 <>
                                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                                  Membuat 10 Soal...
+                                  {regenLabel}
                                 </>
                               ) : (
                                 <>
                                   <RefreshCw className="w-3.5 h-3.5" />
-                                  Buat 10 Soal Baru (AI)
+                                  Buat {quizSize} Soal Baru (AI)
                                 </>
                               )}
                             </button>
                           </div>
                         </div>
 
-                        {/* Info jika bank soal materi lama < 10 soal */}
-                        {totalQuizBank < 10 && (
-                          <div className="rounded-2xl border border-amber-200 bg-amber-50/80 px-4 py-3 text-xs sm:text-sm text-amber-900 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                            <span>
-                              Materi lama ini baru memiliki <strong>{totalQuizBank} soal</strong>. Klik{" "}
-                              <strong>Buat 10 Soal Baru (AI)</strong> agar bisa latihan 10 soal atau acak 5 soal berbeda!
-                            </span>
+                        {/* Loading indicator saat AI sedang membuat soal baru (5 / 10 / 25 soal) */}
+                        {regeneratingQuiz && (
+                          <div className="rounded-2xl border border-sky-200 bg-sky-50 p-5 flex items-center gap-3 text-sky-900">
+                            <Loader2 className="w-5 h-5 animate-spin text-sky-600 shrink-0" />
+                            <div className="text-xs sm:text-sm">
+                              <p className="font-bold">{regenLabel}</p>
+                              <p className="text-sky-700/80">
+                                Gemini AI sedang menyusun soal-soal baru yang berbeda dari seluruh soal sebelumnya...
+                              </p>
+                            </div>
                           </div>
                         )}
 
@@ -1031,7 +1086,7 @@ export default function StudyBuddyTab({
                               </div>
                             </div>
 
-                            {/* Grafik Batang Mini Perkembangan (8 percobaan terakhir) */}
+                            {/* Grafik Batang Mini Perkembangan */}
                             <div>
                               <p className="text-[11px] font-semibold text-slate-500 mb-2">
                                 Tren Nilai Percobaan Terakhir:
@@ -1107,11 +1162,16 @@ export default function StudyBuddyTab({
                           {answeredCount > 0 && (
                             <button
                               type="button"
-                              onClick={() => handleRefreshQuestions(session)}
-                              className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-sky-500 hover:bg-sky-600 text-white text-xs font-bold px-4 py-2.5 transition shrink-0"
+                              disabled={regeneratingQuiz}
+                              onClick={() =>
+                                void loadNextNonRepeatingQuestions(session, quizSize, false)
+                              }
+                              className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-sky-500 hover:bg-sky-600 disabled:opacity-50 text-white text-xs font-bold px-4 py-2.5 transition shrink-0"
                             >
                               <Shuffle className="w-3.5 h-3.5" />
-                              {isRoundComplete ? "Latihan Lagi (Ganti Soal)" : "Acak & Ulangi"}
+                              {isRoundComplete
+                                ? `Latihan Lagi (${quizSize} Soal Baru)`
+                                : "Ganti Soal Baru"}
                             </button>
                           )}
                         </div>
@@ -1119,7 +1179,8 @@ export default function StudyBuddyTab({
                         {/* Daftar Soal Pilihan Ganda */}
                         {displayedQuiz.length === 0 ? (
                           <p className="text-sm text-slate-500">
-                            Belum ada soal kuis untuk materi ini. Klik <strong>Buat 10 Soal Baru (AI)</strong>.
+                            Belum ada soal kuis untuk materi ini. Klik{" "}
+                            <strong>Buat {quizSize} Soal Baru (AI)</strong>.
                           </p>
                         ) : (
                           <div className="space-y-4">

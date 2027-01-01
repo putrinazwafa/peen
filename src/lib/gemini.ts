@@ -15,33 +15,35 @@ interface GenerateStudyPackInput {
   mimeType?: string;
 }
 
-const QUIZ_ARRAY_SCHEMA: Schema = {
-  type: Type.ARRAY,
-  items: {
-    type: Type.OBJECT,
-    properties: {
-      question: {
-        type: Type.STRING,
-        description: "Soal pilihan ganda yang bervariasi untuk menguji pemahaman materi.",
+function buildQuizArraySchema(countDescription: string): Schema {
+  return {
+    type: Type.ARRAY,
+    items: {
+      type: Type.OBJECT,
+      properties: {
+        question: {
+          type: Type.STRING,
+          description: "Soal pilihan ganda unik dan bervariasi untuk menguji pemahaman materi.",
+        },
+        options: {
+          type: Type.ARRAY,
+          items: { type: Type.STRING },
+          description: "Tepat 4 opsi jawaban tanpa huruf A/B/C/D di depannya.",
+        },
+        correctIndex: {
+          type: Type.INTEGER,
+          description: "Indeks jawaban benar (0, 1, 2, atau 3).",
+        },
+        explanation: {
+          type: Type.STRING,
+          description: "Penjelasan singkat mengapa jawaban tersebut benar.",
+        },
       },
-      options: {
-        type: Type.ARRAY,
-        items: { type: Type.STRING },
-        description: "Tepat 4 opsi jawaban tanpa huruf A/B/C/D di depannya.",
-      },
-      correctIndex: {
-        type: Type.INTEGER,
-        description: "Indeks jawaban benar (0, 1, 2, atau 3).",
-      },
-      explanation: {
-        type: Type.STRING,
-        description: "Penjelasan singkat mengapa jawaban tersebut benar.",
-      },
+      required: ["question", "options", "correctIndex", "explanation"],
     },
-    required: ["question", "options", "correctIndex", "explanation"],
-  },
-  description: "Tepat 10 soal pilihan ganda bervariasi beserta penjelasan jawaban.",
-};
+    description: countDescription,
+  };
+}
 
 const STUDY_PACK_SCHEMA: Schema = {
   type: Type.OBJECT,
@@ -74,17 +76,11 @@ const STUDY_PACK_SCHEMA: Schema = {
       },
       description: "6 sampai 10 flashcard tanya-jawab untuk latihan hafalan.",
     },
-    quiz: QUIZ_ARRAY_SCHEMA,
+    quiz: buildQuizArraySchema(
+      "Tepat 10 soal pilihan ganda unik beserta penjelasan jawaban."
+    ),
   },
   required: ["title", "summary", "flashcards", "quiz"],
-};
-
-const FRESH_QUIZ_SCHEMA: Schema = {
-  type: Type.OBJECT,
-  properties: {
-    quiz: QUIZ_ARRAY_SCHEMA,
-  },
-  required: ["quiz"],
 };
 
 type GeminiPart =
@@ -94,7 +90,8 @@ type GeminiPart =
 async function callGeminiStructured(
   parts: GeminiPart[],
   schema: Schema,
-  temperature = 0.5
+  temperature = 0.5,
+  maxOutputTokens = 8192
 ): Promise<string> {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) {
@@ -126,6 +123,7 @@ async function callGeminiStructured(
           responseMimeType: "application/json",
           responseSchema: schema,
           temperature,
+          maxOutputTokens,
         },
       });
       break;
@@ -157,36 +155,95 @@ async function callGeminiStructured(
   return rawText;
 }
 
+export function normalizeQuestionKey(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function isSimilarQuestion(candidate: string, seenKeys: Set<string>): boolean {
+  const key = normalizeQuestionKey(candidate);
+  if (!key) return true;
+  if (seenKeys.has(key)) return true;
+
+  // Cek kemiripan kata (Jaccard >= 0.72) agar tidak ada soal yang nyaris identik
+  const candWords = new Set(key.split(" ").filter((w) => w.length > 2));
+  if (candWords.size === 0) return false;
+
+  for (const existing of seenKeys) {
+    const existWords = new Set(existing.split(" ").filter((w) => w.length > 2));
+    if (existWords.size === 0) continue;
+    let inter = 0;
+    for (const w of candWords) {
+      if (existWords.has(w)) inter++;
+    }
+    const union = candWords.size + existWords.size - inter;
+    if (union > 0 && inter / union >= 0.72) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function normalizeQuizItems(
   rawQuiz: unknown,
-  idPrefix = "qz"
+  idPrefix: string,
+  maxCount: number,
+  excludeTexts: string[] = []
 ): QuizQuestion[] {
   if (!Array.isArray(rawQuiz)) return [];
-  const stamp = Date.now().toString(36);
-  return rawQuiz
-    .filter(
-      (q): q is { question: string; options: string[]; correctIndex: number; explanation?: string } =>
-        Boolean(q && typeof q === "object" && "question" in q && "options" in q && Array.isArray(q.options) && q.options.length >= 2)
-    )
-    .slice(0, 10)
-    .map((q, idx) => {
-      const cleanOptions = q.options.slice(0, 4).map((o) => String(o).trim());
-      const safeIndex =
-        typeof q.correctIndex === "number" &&
-        q.correctIndex >= 0 &&
-        q.correctIndex < cleanOptions.length
-          ? q.correctIndex
-          : 0;
-      return {
-        id: `${idPrefix}-${stamp}-${idx + 1}`,
-        question: String(q.question).trim(),
-        options: cleanOptions,
-        correctIndex: safeIndex,
-        explanation: String(
-          q.explanation || "Pelajari kembali ringkasan inti materi ini."
-        ).trim(),
-      };
+  const stamp = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+  const seenKeys = new Set(excludeTexts.map(normalizeQuestionKey).filter(Boolean));
+  const result: QuizQuestion[] = [];
+
+  for (const item of rawQuiz) {
+    if (result.length >= maxCount) break;
+    if (
+      !item ||
+      typeof item !== "object" ||
+      !("question" in item) ||
+      !("options" in item) ||
+      !Array.isArray(item.options) ||
+      item.options.length < 2
+    ) {
+      continue;
+    }
+
+    const qObj = item as {
+      question: string;
+      options: string[];
+      correctIndex: number;
+      explanation?: string;
+    };
+
+    const questionText = String(qObj.question).trim();
+    if (!questionText || isSimilarQuestion(questionText, seenKeys)) {
+      continue;
+    }
+
+    seenKeys.add(normalizeQuestionKey(questionText));
+    const cleanOptions = qObj.options.slice(0, 4).map((o) => String(o).trim());
+    const safeIndex =
+      typeof qObj.correctIndex === "number" &&
+      qObj.correctIndex >= 0 &&
+      qObj.correctIndex < cleanOptions.length
+        ? qObj.correctIndex
+        : 0;
+
+    result.push({
+      id: `${idPrefix}-${stamp}-${result.length + 1}`,
+      question: questionText,
+      options: cleanOptions,
+      correctIndex: safeIndex,
+      explanation: String(
+        qObj.explanation || "Pelajari kembali ringkasan inti materi ini."
+      ).trim(),
     });
+  }
+
+  return result;
 }
 
 export async function generateStudyPack(
@@ -199,7 +256,7 @@ export async function generateStudyPack(
     "- title: judul topik materi yang rapi.",
     "- summary: 5-8 poin inti yang langsung menangkap konsep utama, rumus/definisi penting, dan hubungan antar konsep.",
     "- flashcards: 6-10 kartu tanya-jawab untuk latihan active recall.",
-    "- quiz: TEPAT 10 soal pilihan ganda (masing-masing 4 pilihan jawaban, correctIndex 0-3, dan explanation singkat). Variasikan tingkat kesulitan (pemahaman konsep, perbandingan, studi kasus/aplikasi) agar soal tidak monoton.",
+    "- quiz: TEPAT 10 soal pilihan ganda UNIK (tidak boleh mirip satu sama lain), masing-masing 4 pilihan jawaban, correctIndex 0-3, dan explanation singkat.",
   ].join("\n");
 
   const parts: GeminiPart[] = [{ text: systemPrompt }];
@@ -221,7 +278,7 @@ export async function generateStudyPack(
     });
   }
 
-  const rawText = await callGeminiStructured(parts, STUDY_PACK_SCHEMA, 0.45);
+  const rawText = await callGeminiStructured(parts, STUDY_PACK_SCHEMA, 0.45, 8192);
   const parsed = JSON.parse(rawText) as {
     title?: string;
     summary?: string[];
@@ -245,7 +302,7 @@ export async function generateStudyPack(
         }))
     : [];
 
-  const quiz = normalizeQuizItems(parsed.quiz, "qz");
+  const quiz = normalizeQuizItems(parsed.quiz, "qz", 10);
 
   return { title, summary, flashcards, quiz };
 }
@@ -256,12 +313,28 @@ export async function generateFreshQuizSet(input: {
   flashcards: FlashcardItem[];
   rawExcerpt?: string;
   previousQuestions?: string[];
+  count?: number;
 }): Promise<QuizQuestion[]> {
+  const requestedCount = Math.min(25, Math.max(5, Number(input.count) || 10));
+  // Minta sedikit buffer (+2 soal) agar jika ada soal mirip yang ter-filter tetap memenuhi target jumlah soal
+  const askCount = Math.min(28, requestedCount + 2);
+
+  const schema: Schema = {
+    type: Type.OBJECT,
+    properties: {
+      quiz: buildQuizArraySchema(
+        `Tepat ${askCount} soal pilihan ganda yang seluruhnya BARU, UNIK, dan tidak mengulang soal lama.`
+      ),
+    },
+    required: ["quiz"],
+  };
+
+  const previous = (input.previousQuestions ?? []).filter(Boolean);
   const promptLines = [
-    "Kamu adalah Study Buddy AI untuk mahasiswa Indonesia.",
-    `Buatkan TEPAT 10 soal pilihan ganda BARU dan BERBEDA dalam Bahasa Indonesia untuk topik: "${input.title}".`,
-    "Setiap soal harus memiliki tepat 4 pilihan jawaban (tanpa huruf A/B/C/D), correctIndex (0-3), dan explanation singkat yang jelas.",
-    "Variasikan tipe soal: definisi, perbandingan antar konsep, analisis kasus nyata, sebab-akibat, dan contoh penerapan.",
+    "Kamu adalah dosen & Study Buddy AI untuk mahasiswa Indonesia.",
+    `Buatkan TEPAT ${askCount} soal pilihan ganda BARU, BERBEDA, dan TIDAK SALING MENGULANG dalam Bahasa Indonesia untuk topik: "${input.title}".`,
+    "Setiap soal wajib punya tepat 4 opsi jawaban (tanpa huruf A/B/C/D), correctIndex (0-3), dan explanation singkat padat.",
+    "Gunakan variasi sudut pandang yang luas agar soal benar-benar segar: studi kasus lapangan, analisis skenario, perbandingan antar teknologi/konsep, identifikasi kelebihan/kekurangan, troubleshooting/sebab-akibat, urutan proses, serta aplikasi praktis.",
     "",
     "Ringkasan Inti Materi:",
     ...input.summary.map((s, i) => `${i + 1}. ${s}`),
@@ -279,25 +352,29 @@ export async function generateFreshQuizSet(input: {
     promptLines.push("", "Cuplikan Materi Asli:", input.rawExcerpt);
   }
 
-  if (input.previousQuestions && input.previousQuestions.length > 0) {
+  if (previous.length > 0) {
     promptLines.push(
       "",
-      "PENTING — Hindari mengulang persis pertanyaan-pertanyaan lama berikut, buat sudut pandang/kalimat soal yang segar:",
-      ...input.previousQuestions.slice(0, 12).map((q, i) => `- ${i + 1}. ${q}`)
+      `ATURAN WAJIB ANTI-PENGULANGAN — JANGAN PERNAH mengulang, memparafrase ringan, atau menanyakan hal yang sama persis dengan daftar ${Math.min(
+        previous.length,
+        45
+      )} soal yang SUDAH PERNAH DIKERJAKAN berikut ini:`,
+      ...previous.slice(-45).map((q, i) => `- (${i + 1}) ${q}`)
     );
   }
 
   const rawText = await callGeminiStructured(
     [{ text: promptLines.join("\n") }],
-    FRESH_QUIZ_SCHEMA,
-    0.75
+    schema,
+    0.85,
+    8192
   );
   const parsed = JSON.parse(rawText) as { quiz?: unknown };
-  const quiz = normalizeQuizItems(parsed.quiz, "qzf");
+  const fresh = normalizeQuizItems(parsed.quiz, "qzf", requestedCount, previous);
 
-  if (quiz.length === 0) {
-    throw new Error("Gemini tidak menghasilkan soal kuis baru.");
+  if (fresh.length === 0) {
+    throw new Error("Gemini tidak menghasilkan soal kuis baru yang berbeda. Coba klik lagi.");
   }
 
-  return quiz;
+  return fresh;
 }

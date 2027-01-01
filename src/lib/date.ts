@@ -1,6 +1,7 @@
 import { DAYS_OF_WEEK, type Course, type PriorityLevel, type Todo } from "@/types";
 
 const DEFAULT_TZ = process.env.APP_TIMEZONE || "Asia/Jakarta";
+const MS_PER_DAY = 1000 * 60 * 60 * 24;
 
 export function getDayIndex(day: string): number {
   const idx = DAYS_OF_WEEK.indexOf(day as (typeof DAYS_OF_WEEK)[number]);
@@ -20,9 +21,10 @@ export function formatDeadlineWIB(isoString: string, timeZone = DEFAULT_TZ): str
   if (Number.isNaN(date.getTime())) return "-";
 
   const datePart = new Intl.DateTimeFormat("id-ID", {
-    weekday: "short",
+    weekday: "long",
     day: "numeric",
     month: "short",
+    year: "numeric",
     timeZone,
   }).format(date);
 
@@ -79,6 +81,16 @@ function getDateKeyInTZ(date: Date, timeZone = DEFAULT_TZ): string {
   return `${year}-${month}-${day}`;
 }
 
+function dateKeyToUtcMidnightMs(key: string): number {
+  const [y, m, d] = key.split("-").map(Number);
+  return Date.UTC(y || 1970, (m || 1) - 1, d || 1);
+}
+
+/**
+ * Menghitung H-X murni berdasarkan selisih TANGGAL kalender pengumpulan (WIB),
+ * bukan selisih jam/waktu MK dimulai — sehingga semua tugas di tanggal yang sama
+ * selalu menampilkan H-X dan jumlah hari yang konsisten.
+ */
 export function getDeadlineUrgency(
   isoString: string,
   now = new Date(),
@@ -88,19 +100,19 @@ export function getDeadlineUrgency(
   const diffMs = due.getTime() - now.getTime();
   const diffMinutes = Math.round(diffMs / (1000 * 60));
   const diffHours = Math.round(diffMs / (1000 * 60 * 60));
-  const diffDays = Math.ceil(diffMs / (1000 * 60 * 60 * 24));
 
   const todayKey = getDateKeyInTZ(now, timeZone);
-  const tomorrow = new Date(now.getTime() + 24 * 60 * 60 * 1000);
-  const tomorrowKey = getDateKeyInTZ(tomorrow, timeZone);
   const dueKey = getDateKeyInTZ(due, timeZone);
+  const calendarDiffDays = Math.round(
+    (dateKeyToUtcMidnightMs(dueKey) - dateKeyToUtcMidnightMs(todayKey)) / MS_PER_DAY
+  );
 
+  // Sudah melewati batas waktu pengumpulan
   if (diffMs < 0) {
-    const lateHours = Math.abs(diffHours);
+    const lateDays = Math.abs(calendarDiffDays);
+    const lateHours = Math.max(1, Math.abs(diffHours));
     const lateText =
-      lateHours < 24
-        ? `Terlewat ${Math.max(1, lateHours)} jam`
-        : `Terlewat ${Math.ceil(lateHours / 24)} hari`;
+      lateDays >= 1 ? `Terlewat ${lateDays} hari` : `Terlewat ${lateHours} jam`;
     return {
       level: "overdue",
       badge: "Mendesak • Terlewat",
@@ -109,11 +121,12 @@ export function getDeadlineUrgency(
     };
   }
 
-  if (dueKey === todayKey || diffHours <= 12) {
+  // Jatuh tempo di TANGGAL HARI INI
+  if (calendarDiffDays === 0) {
     const rem =
       diffMinutes < 60
-        ? `Sisa ${Math.max(1, diffMinutes)} menit`
-        : `Sisa ${Math.max(1, diffHours)} jam`;
+        ? `Hari ini • Sisa ${Math.max(1, diffMinutes)} menit`
+        : `Hari ini • Sisa ${Math.max(1, diffHours)} jam`;
     return {
       level: "today",
       badge: "Kerjakan Hari Ini",
@@ -122,28 +135,31 @@ export function getDeadlineUrgency(
     };
   }
 
-  if (dueKey === tomorrowKey || diffHours <= 36) {
+  // Jatuh tempo BESOK (H-1 berdasarkan tanggal)
+  if (calendarDiffDays === 1) {
     return {
       level: "tomorrow",
-      badge: "H-1 • Prioritas",
-      remainingText: `Sisa ~${diffHours} jam (Besok)`,
+      badge: "H-1 • Besok",
+      remainingText: "1 hari lagi (Besok)",
       doToday: true,
     };
   }
 
-  if (diffDays <= 3) {
+  // Jatuh tempo 2-3 hari lagi berdasarkan tanggal pengumpulan
+  if (calendarDiffDays <= 3) {
     return {
       level: "soon",
-      badge: `H-${diffDays} • Segera`,
-      remainingText: `Sisa ${diffDays} hari`,
+      badge: `H-${calendarDiffDays} • Segera`,
+      remainingText: `${calendarDiffDays} hari lagi`,
       doToday: false,
     };
   }
 
+  // Jatuh tempo > 3 hari berdasarkan tanggal pengumpulan
   return {
     level: "upcoming",
-    badge: `H-${diffDays}`,
-    remainingText: `Sisa ${diffDays} hari`,
+    badge: `H-${calendarDiffDays}`,
+    remainingText: `${calendarDiffDays} hari lagi`,
     doToday: false,
   };
 }
@@ -163,7 +179,6 @@ export function sortDeadlines(todos: Todo[]): Todo[] {
       if (Math.abs(timeDiff) > 1000 * 60 * 60 * 6) {
         return timeDiff;
       }
-      // Jika deadline berdekatan (<= 6 jam), prioritaskan tingkat prioritas lebih tinggi
       const prioDiff = PRIORITY_WEIGHT[b.priority] - PRIORITY_WEIGHT[a.priority];
       if (prioDiff !== 0) return prioDiff;
       return timeDiff;
