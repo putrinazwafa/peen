@@ -16,6 +16,7 @@ export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
 const STORAGE_BUCKET = "course-materials";
+const TELEGRAM_MAX_FILE_BYTES = 20 * 1024 * 1024; // Batas resmi Bot API getFile = 20MB
 
 interface TelegramPhotoSize {
   file_id: string;
@@ -37,6 +38,12 @@ interface TelegramMessage {
   caption?: string;
   photo?: TelegramPhotoSize[];
   document?: TelegramDocument;
+  reply_to_message?: {
+    text?: string;
+    caption?: string;
+    photo?: TelegramPhotoSize[];
+    document?: TelegramDocument;
+  };
 }
 
 interface TelegramUpdate {
@@ -108,18 +115,19 @@ function buildHelpMessage(): string {
     "<b>🌸 Student OS Bot — Panduan Perintah</b>",
     "",
     "<b>1. Simpan Materi ke Tab 2:</b>",
-    "• Kirim teks/link:",
-    "  <code>/materi Nama/Kode MK | Judul Materi | Link GDrive atau Catatan</code>",
-    "• Atau kirim <b>file PPT/PPTX/PDF</b> dengan caption:",
-    "  <code>/materi Nama/Kode MK | Judul Materi</code>",
+    "• Teks/Link Google Drive:",
+    "  <code>/materi Nama/Kode MK | Judul Materi | Link GDrive</code>",
+    "• Upload <b>file PPT/PPTX/PDF</b> (pilih salah satu cara):",
+    "  1) Kirim file dengan caption <code>/materi Nama/Kode MK | Judul</code>",
+    "  2) Atau kirim/forward file dulu, lalu <b>Balas (Reply)</b> file tersebut dengan <code>/materi Nama/Kode MK | Judul</code>",
     "",
     "<b>2. Olah Materi ke Tab 3 (Study Buddy AI):</b>",
-    "• Kirim <b>file PPTX / PDF</b> atau <b>foto papan tulis</b> dengan caption:",
+    "• Kirim (atau <b>Reply</b>) <b>file PPTX / PDF / foto papan tulis</b> dengan:",
     "  <code>/study Judul Topik</code>",
-    "• Atau kirim <b>teks panjang</b>:",
+    "• Atau kirim teks panjang:",
     "  <code>/study [copy-paste materi panjang]</code>",
     "",
-    "<b>3. Cek Cepat dari Telegram:</b>",
+    "<b>3. Cek Cepat:</b>",
     "• <code>/deadline</code> — Lihat daftar deadline terdekat",
     "• <code>/jadwal</code> — Lihat jadwal kuliah semester ini",
   ].join("\n");
@@ -152,8 +160,19 @@ export async function POST(request: Request) {
   }
 
   const rawText = (message.text || message.caption || "").trim();
-  const hasPhoto = Array.isArray(message.photo) && message.photo.length > 0;
-  const hasDocument = Boolean(message.document?.file_id);
+
+  // Dukung lampiran langsung di pesan INI maupun di pesan yang di-REPLY
+  const targetDocument: TelegramDocument | undefined =
+    message.document ?? message.reply_to_message?.document;
+  const targetPhotos: TelegramPhotoSize[] | undefined =
+    message.photo && message.photo.length > 0
+      ? message.photo
+      : message.reply_to_message?.photo && message.reply_to_message.photo.length > 0
+      ? message.reply_to_message.photo
+      : undefined;
+
+  const hasPhoto = Boolean(targetPhotos && targetPhotos.length > 0);
+  const hasDocument = Boolean(targetDocument?.file_id);
 
   try {
     // ------------------------------------------------------------------
@@ -238,16 +257,39 @@ export async function POST(request: Request) {
 
     // ------------------------------------------------------------------
     // /materi [Nama/Kode MK] | [Judul Materi] | [Link GDrive atau Catatan]
-    //         (Juga mendukung lampiran file PPT / PPTX / PDF!)
+    //         (Mendukung file PPT/PPTX/PDF via caption MAUPUN Reply!)
     // ------------------------------------------------------------------
     if (/^\/materi(?:@\w+)?\b/i.test(rawText)) {
       const payload = stripCommand(rawText, "materi");
       const parts = payload.split("|").map((p) => p.trim());
 
       const courseQuery = parts[0] || "";
-      const docName = message.document?.file_name || "";
-      const materialTitle =
+      const docName = targetDocument?.file_name || "";
+      let rawTitle =
         parts[1] || (hasDocument && docName ? docName.replace(/\.[^/.]+$/, "") : "");
+
+      const contentRaw = parts.slice(2).join(" | ").trim();
+      let { linkUrl, notes } = extractUrlAndNotes(contentRaw);
+
+      // Jika user menaruh URL di bagian judul (misal dipisah Enter tanpa tanda | kedua),
+      // ekstrak URL tersebut otomatis agar tombol link muncul rapi di web!
+      if (!linkUrl && rawTitle) {
+        const fromTitle = extractUrlAndNotes(rawTitle);
+        if (fromTitle.linkUrl) {
+          linkUrl = fromTitle.linkUrl;
+          rawTitle = fromTitle.notes || "Materi Kuliah";
+        }
+      }
+
+      // Jika juga me-reply pesan teks yang berisi link
+      if (!linkUrl && message.reply_to_message?.text) {
+        const fromReply = extractUrlAndNotes(message.reply_to_message.text);
+        if (fromReply.linkUrl) {
+          linkUrl = fromReply.linkUrl;
+        }
+      }
+
+      const materialTitle = rawTitle.trim();
 
       if (!courseQuery || !materialTitle) {
         await sendTelegramMessage(
@@ -255,15 +297,12 @@ export async function POST(request: Request) {
           [
             "⚠️ Format <code>/materi</code> belum lengkap.",
             "",
-            "• Teks/Link: <code>/materi Nama/Kode MK | Judul Materi | Link atau Catatan</code>",
-            "• File PPT/PDF: kirim file dengan caption <code>/materi Nama/Kode MK | Judul Materi</code>",
+            "• Teks/Link: <code>/materi Nama/Kode MK | Judul Materi | Link GDrive</code>",
+            "• File PPT/PDF: kirim file dengan caption <code>/materi Nama/Kode MK | Judul</code> atau <b>Reply</b> file yang sudah dikirim!",
           ].join("\n")
         );
         return NextResponse.json({ ok: true });
       }
-
-      const contentRaw = parts.slice(2).join(" | ").trim();
-      let { linkUrl, notes } = extractUrlAndNotes(contentRaw);
 
       const supabase = getSupabaseAdmin();
       const { data: coursesData, error: coursesErr } = await supabase
@@ -299,12 +338,20 @@ export async function POST(request: Request) {
         return NextResponse.json({ ok: true });
       }
 
-      // Jika mengirim file dokumen (PPT/PPTX/PDF/DOCX), upload ke Supabase Storage
-      if (hasDocument && message.document) {
+      // Jika ada lampiran file dokumen (langsung atau lewat Reply), upload ke Supabase Storage
+      if (hasDocument && targetDocument) {
+        if (targetDocument.file_size && targetDocument.file_size > TELEGRAM_MAX_FILE_BYTES) {
+          await sendTelegramMessage(
+            chatId,
+            "⚠️ Ukuran file melebihi batas unduhan Telegram Bot (20MB). Untuk file PPT > 20MB, unggah langsung dari web Tab 2 (mendukung sampai 50MB) atau kirim link Google Drive-nya ya!"
+          );
+          return NextResponse.json({ ok: true });
+        }
+
         const downloaded = await downloadTelegramFile(
-          message.document.file_id,
-          message.document.file_name,
-          message.document.mime_type
+          targetDocument.file_id,
+          targetDocument.file_name,
+          targetDocument.mime_type
         );
         const objectPath = `materials/${Date.now()}-${sanitizeFileName(downloaded.fileName)}`;
         const { error: uploadErr } = await supabase.storage
@@ -320,7 +367,7 @@ export async function POST(request: Request) {
           .getPublicUrl(objectPath);
         linkUrl = pubData.publicUrl;
         if (!notes) {
-          notes = `File diunggah via Telegram: ${downloaded.fileName}`;
+          notes = `File PPT/Dokumen: ${downloaded.fileName}`;
         }
       }
 
@@ -340,7 +387,7 @@ export async function POST(request: Request) {
           "",
           `📚 <b>MK:</b> ${escapeTelegramHtml(matched.name)}`,
           `📝 <b>Judul:</b> ${escapeTelegramHtml(materialTitle)}`,
-          linkUrl ? `🔗 <b>File/Link:</b> ${escapeTelegramHtml(linkUrl)}` : "",
+          linkUrl ? `🔗 <b>File/Link siap dibuka di web!</b>` : "ℹ️ <i>Tersimpan sebagai catatan teks (tanpa file/link).</i>",
           notes ? `💬 <b>Catatan:</b> ${escapeTelegramHtml(notes)}` : "",
         ]
           .filter(Boolean)
@@ -351,17 +398,19 @@ export async function POST(request: Request) {
 
     // ------------------------------------------------------------------
     // /study — Multimodal AI Study Buddy (PPTX, PDF, Foto, atau Teks)
+    //          (Mendukung lampiran langsung MAUPUN Reply!)
     // ------------------------------------------------------------------
     if (/^\/study(?:@\w+)?\b/i.test(rawText)) {
       const content = stripCommand(rawText, "study");
+      const replyText = message.reply_to_message?.text?.trim() || "";
 
-      if (!hasPhoto && !hasDocument && !content) {
+      if (!hasPhoto && !hasDocument && !content && !replyText) {
         await sendTelegramMessage(
           chatId,
           [
             "⚠️ Kirim materi untuk diolah Study Buddy AI:",
-            "• File <b>PPTX / PDF</b> dengan caption <code>/study Judul Topik</code>",
-            "• Foto papan tulis/screenshot dengan caption <code>/study Judul Topik</code>",
+            "• Kirim (atau <b>Reply</b>) file <b>PPTX / PDF</b> dengan <code>/study Judul Topik</code>",
+            "• Kirim (atau <b>Reply</b>) foto papan tulis/screenshot dengan <code>/study Judul Topik</code>",
             "• Atau teks panjang: <code>/study [materi kuliah...]</code>",
           ].join("\n")
         );
@@ -379,18 +428,26 @@ export async function POST(request: Request) {
       let textContent = "";
       let sourceType: "text" | "image" | "ppt" | "pdf" = "text";
 
-      if (hasDocument && message.document) {
+      if (hasDocument && targetDocument) {
+        if (targetDocument.file_size && targetDocument.file_size > TELEGRAM_MAX_FILE_BYTES) {
+          await sendTelegramMessage(
+            chatId,
+            "⚠️ Ukuran file melebihi batas Telegram Bot (20MB). Silakan unggah file tersebut langsung dari tombol <b>Upload PPT / Buat AI</b> di Tab 3 web ya!"
+          );
+          return NextResponse.json({ ok: true });
+        }
+
         const downloaded = await downloadTelegramFile(
-          message.document.file_id,
-          message.document.file_name,
-          message.document.mime_type
+          targetDocument.file_id,
+          targetDocument.file_name,
+          targetDocument.mime_type
         );
         const kind = detectFileKind(downloaded.fileName, downloaded.mimeType);
 
         if (kind === "ppt") {
           await sendTelegramMessage(
             chatId,
-            "⚠️ Format <code>.ppt</code> lama belum bisa dibaca AI. Simpan ulang sebagai <b>.pptx</b> atau <b>.pdf</b> lalu kirim kembali dengan caption <code>/study</code> ya!"
+            "⚠️ Format <code>.ppt</code> lama belum bisa dibaca AI. Simpan ulang sebagai <b>.pptx</b> atau <b>.pdf</b> lalu kirim kembali dengan <code>/study</code> ya!"
           );
           return NextResponse.json({ ok: true });
         }
@@ -417,8 +474,8 @@ export async function POST(request: Request) {
           );
           return NextResponse.json({ ok: true });
         }
-      } else if (hasPhoto && message.photo) {
-        const bestPhoto = message.photo[message.photo.length - 1];
+      } else if (hasPhoto && targetPhotos) {
+        const bestPhoto = targetPhotos[targetPhotos.length - 1];
         const downloaded = await downloadTelegramFile(bestPhoto.file_id);
         sourceType = "image";
         mediaBuffer = downloaded.buffer;
@@ -426,15 +483,17 @@ export async function POST(request: Request) {
         titleHint = content || "Catatan Visual Perkuliahan";
       } else {
         sourceType = "text";
-        const lines = content
+        const combinedText = content || replyText;
+        const lines = combinedText
           .split("\n")
           .map((l) => l.trim())
           .filter(Boolean);
         if (lines.length > 1 && lines[0].length <= 85) {
           titleHint = lines[0];
-          textContent = content;
+          textContent = combinedText;
         } else {
-          textContent = content;
+          titleHint = content && replyText ? content : "";
+          textContent = replyText ? `${content}\n\n${replyText}`.trim() : combinedText;
         }
       }
 
@@ -472,7 +531,35 @@ export async function POST(request: Request) {
       return NextResponse.json({ ok: true });
     }
 
-    // Jika mengirim pesan umum, beri panduan ramah
+    // Jika user mengirim file PPT/PDF/foto TANPA caption /materi atau /study,
+    // beri tahu bahwa mereka cukup REPLY file itu!
+    if (message.document) {
+      const fname = escapeTelegramHtml(message.document.file_name || "File");
+      await sendTelegramMessage(
+        chatId,
+        [
+          `📎 File <b>${fname}</b> diterima!`,
+          "",
+          "<b>Balas (Reply)</b> pesan file ini dengan salah satu perintah:",
+          "• Simpan ke Tab 2 Materi:\n  <code>/materi Nama/Kode MK | Judul Materi</code>",
+          "• Olah jadi Ringkasan, Flashcard & Quiz di Tab 3:\n  <code>/study Judul Topik</code>",
+        ].join("\n")
+      );
+      return NextResponse.json({ ok: true });
+    }
+
+    if (message.photo && message.photo.length > 0) {
+      await sendTelegramMessage(
+        chatId,
+        [
+          "🖼️ Foto diterima!",
+          "",
+          "<b>Balas (Reply)</b> foto ini dengan <code>/study Judul Topik</code> agar Gemini AI langsung membuatkan Ringkasan, Flashcard & Mini Quiz di Tab 3.",
+        ].join("\n")
+      );
+      return NextResponse.json({ ok: true });
+    }
+
     await sendTelegramMessage(
       chatId,
       "Halo! Ketik <code>/help</code> untuk melihat cara simpan <code>/materi</code> (link/PPT/PDF) ke Tab 2 atau olah <code>/study</code> (PPTX/PDF/foto/teks) ke Tab 3 Study Buddy."
