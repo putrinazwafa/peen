@@ -87,6 +87,63 @@ type GeminiPart =
   | { text: string }
   | { inlineData: { mimeType: string; data: string } };
 
+function isFallbackGeminiError(msg: string): boolean {
+  const lower = msg.toLowerCase();
+  return (
+    lower.includes("not_found") ||
+    lower.includes("404") ||
+    lower.includes("no longer available") ||
+    lower.includes("not found") ||
+    lower.includes("503") ||
+    lower.includes("unavailable") ||
+    lower.includes("high demand") ||
+    lower.includes("overloaded") ||
+    lower.includes("429") ||
+    lower.includes("resource_exhausted") ||
+    lower.includes("rate limit") ||
+    lower.includes("500") ||
+    lower.includes("internal")
+  );
+}
+
+function isTransientBusyError(msg: string): boolean {
+  const lower = msg.toLowerCase();
+  return (
+    lower.includes("503") ||
+    lower.includes("unavailable") ||
+    lower.includes("high demand") ||
+    lower.includes("overloaded") ||
+    lower.includes("429") ||
+    lower.includes("resource_exhausted") ||
+    lower.includes("rate limit")
+  );
+}
+
+function formatFriendlyGeminiError(err: unknown): Error {
+  const msg = err instanceof Error ? err.message : String(err);
+  const lower = msg.toLowerCase();
+  if (
+    lower.includes("503") ||
+    lower.includes("unavailable") ||
+    lower.includes("high demand") ||
+    lower.includes("overloaded")
+  ) {
+    return new Error(
+      "Server AI Gemini sedang ramai sesaat. Tunggu beberapa detik lalu klik kirim ulang ya, Peen!"
+    );
+  }
+  if (lower.includes("429") || lower.includes("resource_exhausted") || lower.includes("rate limit")) {
+    return new Error(
+      "Batas permintaan AI sementara penuh. Tunggu sebentar (±1 menit) lalu coba lagi ya, Peen!"
+    );
+  }
+  return err instanceof Error ? err : new Error("AI tidak dapat merespons saat ini. Coba lagi sebentar ya.");
+}
+
+async function sleepMs(ms: number) {
+  await new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 async function callGeminiStructured(
   parts: GeminiPart[],
   schema: Schema,
@@ -107,6 +164,7 @@ async function callGeminiStructured(
         "gemini-3.5-flash-lite",
         "gemini-3.5-flash",
         "gemini-2.5-flash-lite",
+        "gemini-2.0-flash",
       ].filter((m): m is string => Boolean(m))
     )
   );
@@ -130,21 +188,17 @@ async function callGeminiStructured(
     } catch (err) {
       lastError = err;
       const msg = err instanceof Error ? err.message : String(err);
-      const isModelUnavailable =
-        msg.includes("NOT_FOUND") ||
-        msg.includes("404") ||
-        msg.includes("no longer available") ||
-        msg.includes("not found");
-      if (!isModelUnavailable) {
-        throw err;
+      if (!isFallbackGeminiError(msg)) {
+        throw formatFriendlyGeminiError(err);
+      }
+      if (isTransientBusyError(msg)) {
+        await sleepMs(600);
       }
     }
   }
 
   if (!response) {
-    throw lastError instanceof Error
-      ? lastError
-      : new Error("Semua model Gemini tidak tersedia untuk API key ini.");
+    throw formatFriendlyGeminiError(lastError);
   }
 
   const rawText = response.text;
@@ -507,6 +561,7 @@ export async function askStudyTutor(input: {
         "gemini-3.5-flash-lite",
         "gemini-3.5-flash",
         "gemini-2.5-flash-lite",
+        "gemini-2.0-flash",
       ].filter((m): m is string => Boolean(m))
     )
   );
@@ -649,18 +704,14 @@ export async function askStudyTutor(input: {
     } catch (err) {
       lastError = err;
       const msg = err instanceof Error ? err.message : String(err);
-      const isModelUnavailable =
-        msg.includes("NOT_FOUND") ||
-        msg.includes("404") ||
-        msg.includes("no longer available") ||
-        msg.includes("not found");
-      if (!isModelUnavailable) {
-        throw err;
+      if (!isFallbackGeminiError(msg)) {
+        throw formatFriendlyGeminiError(err);
+      }
+      if (isTransientBusyError(msg)) {
+        await sleepMs(600);
       }
     }
   }
 
-  throw lastError instanceof Error
-    ? lastError
-    : new Error("Tutor AI tidak dapat merespons saat ini.");
+  throw formatFriendlyGeminiError(lastError);
 }
