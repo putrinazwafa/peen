@@ -10,7 +10,7 @@ export async function PATCH(
     const { id } = await context.params;
     const body = await request.json();
 
-    const updates: Record<string, string> = {};
+    const updates: Record<string, string | null> = {};
     if (body.code !== undefined) updates.code = String(body.code).trim();
     if (body.name !== undefined) {
       const name = String(body.name).trim();
@@ -25,8 +25,12 @@ export async function PATCH(
         return NextResponse.json({ error: "Hari kuliah tidak valid." }, { status: 400 });
       }
       updates.day_of_week = day;
+      updates.last_reminded_date = null;
     }
-    if (body.start_time !== undefined) updates.start_time = String(body.start_time).trim();
+    if (body.start_time !== undefined) {
+      updates.start_time = String(body.start_time).trim();
+      updates.last_reminded_date = null;
+    }
     if (body.end_time !== undefined) updates.end_time = String(body.end_time).trim();
     if (body.room !== undefined) updates.room = String(body.room).trim();
     if (body.lecturer !== undefined) updates.lecturer = String(body.lecturer).trim();

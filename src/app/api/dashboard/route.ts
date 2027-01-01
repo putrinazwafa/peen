@@ -12,13 +12,14 @@ export async function GET() {
       materials: [],
       studySessions: [],
       quickNotes: [],
+      moodCheckins: [],
     });
   }
 
   try {
     const supabase = getSupabaseAdmin();
 
-    const [coursesRes, todosRes, materialsRes, studyRes, notesRes] = await Promise.all([
+    const [coursesRes, todosRes, materialsRes, studyRes, notesRes, moodRes] = await Promise.all([
       supabase.from("courses").select("*").order("created_at", { ascending: true }),
       supabase
         .from("todos")
@@ -39,6 +40,11 @@ export async function GET() {
         .select("*")
         .order("is_pinned", { ascending: false })
         .order("updated_at", { ascending: false }),
+      supabase
+        .from("mood_checkins")
+        .select("*")
+        .order("checkin_date", { ascending: false })
+        .limit(7),
     ]);
 
     if (coursesRes.error) throw coursesRes.error;
@@ -46,6 +52,7 @@ export async function GET() {
     if (materialsRes.error) throw materialsRes.error;
     if (studyRes.error) throw studyRes.error;
     if (notesRes.error) throw notesRes.error;
+    if (moodRes.error) throw moodRes.error;
 
     return NextResponse.json({
       configured: true,
@@ -54,6 +61,7 @@ export async function GET() {
       materials: materialsRes.data ?? [],
       studySessions: studyRes.data ?? [],
       quickNotes: notesRes.data ?? [],
+      moodCheckins: moodRes.data ?? [],
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : "Gagal memuat data dashboard.";

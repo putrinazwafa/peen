@@ -31,6 +31,8 @@ import {
   DAYS_OF_WEEK,
   type Course,
   type DayOfWeek,
+  type MoodCheckin,
+  type MoodId,
   type PriorityLevel,
   type QuickNote,
   type Todo,
@@ -40,43 +42,89 @@ interface HomeTabProps {
   courses: Course[];
   todos: Todo[];
   quickNotes: QuickNote[];
+  moodCheckins: MoodCheckin[];
   onRefresh: () => Promise<void>;
   onNotify: (message: string, type?: "success" | "error") => void;
 }
-
-type MoodId = "semangat" | "santai" | "capek" | "kopi";
 
 const MOOD_OPTIONS: Array<{
   id: MoodId;
   emoji: string;
   label: string;
-  affirmation: string;
+  affirmations: string[];
 }> = [
   {
     id: "semangat",
     emoji: "✨",
     label: "Semangat",
-    affirmation: "Energi bagus banget hari ini! Gas cicil 1 tugas prioritas dulu ya, Peen!",
+    affirmations: [
+      "Energi kamu lagi bagus banget hari ini! Gas cicil 1 tugas prioritas dulu biar makin lega ya, Peen!",
+      "Vibe produktifnya dapet banget nih! Yuk manfaatkan momentum ini buat taklukin target hari ini, Peen!",
+      "Keren banget semangatnya, Peen! Langkah kecil yang konsisten hari ini bakal bikin kamu bangga pas ujian nanti.",
+      "Mode fokus ON! Coba selesaikan 1 hal paling penting dulu, habis itu kasih reward kecil buat diri sendiri ya!",
+      "Kamu lagi bersinar banget hari ini, Peen! Ingat, jangan lupa tetap minum air putih di sela-sela belajar.",
+      "Hari yang pas banget buat bikin progres besar! Satu tugas beres hari ini = satu beban berkurang besok.",
+    ],
   },
   {
     id: "santai",
     emoji: "🌷",
     label: "Santai",
-    affirmation: "Nikmati ritmenya pelan-pelan—review 5 flashcard ringan juga sudah progres keren!",
+    affirmations: [
+      "Nikmati ritmenya pelan-pelan ya, Peen — review 5 flashcard ringan juga sudah termasuk progres keren!",
+      "Nggak harus selalu ngebut kok, Peen. Jalan santai tapi tetap maju jauh lebih sehat buat pikiranmu.",
+      "Hari yang tenang cocok banget buat merapikan catatan kuliah atau baca ringkasan santai di Study Buddy.",
+      "Ambil napas dalam-dalam, nikmati harinya! Kerjakan hal-hal ringan dulu supaya tetap terasa menyenangkan.",
+      "Progres pelan tetaplah progres, Peen. Yang penting kamu nyaman dan nggak terburu-buru hari ini!",
+      "Mood kalem kayak gini enak banget buat nyicil pelan tanpa stres. Kamu hebat banget udah jaga keseimbangan!",
+    ],
   },
   {
     id: "capek",
     emoji: "🧸",
     label: "Lagi Capek",
-    affirmation: "Istirahat dulu nggak apa-apa kok, Peen. Kerjakan yang paling penting saja hari ini ya.",
+    affirmations: [
+      "Istirahat dulu nggak apa-apa banget kok, Peen. Kerjakan yang paling penting saja hari ini, sisanya bisa besok ya.",
+      "Peluk jauh buat Peen! Kamu udah berusaha keras belakangan ini — badan dan pikiranmu juga berhak recharge.",
+      "Kalau kepala lagi penuh, rebahan 15–20 menit dulu yuk. Kamu tetap keren bahkan di hari yang rasanya berat.",
+      "Nggak semua hal harus sempurna hari ini, Peen. Cukup hadir, tarik napas, dan selesaikan hal paling kecil dulu.",
+      "Jangan terlalu keras sama diri sendiri ya, Peen. Istirahat itu bagian dari proses menuju sukses juga kok!",
+      "Hari ini cukup bertahan dan jaga kesehatanmu dulu ya, Peen. Besok energi kamu pasti balik lagi pelan-pelan.",
+    ],
   },
   {
     id: "kopi",
     emoji: "☕",
     label: "Butuh Kopi",
-    affirmation: "Minum air/kopi dulu biar segar, habis itu fokus pelan-pelan satu per satu!",
+    affirmations: [
+      "Minum air atau kopi favoritmu dulu biar segar, habis itu fokus pelan-pelan satu per satu ya, Peen!",
+      "Waktunya isi ulang bahan bakar dulu! Habis ngopi atau jajan enak, otak pasti langsung klik lagi.",
+      "Ngantuk itu wajar kok, Peen! Coba cuci muka, minum yang segar, lalu mulai dengan 1 sesi kuis singkat 5 soal.",
+      "Sebelum mulai tugas, kasih jeda 5 menit buat bikin minuman hangat/dingin favoritmu dulu ya!",
+      "Low battery dikit nggak masalah! Isi energi dulu, habis itu kita beresin agenda hari ini bareng-bareng.",
+      "Sambil ditemani kopi atau teh, baca 1–2 poin ringkasan materi aja dulu biar pelan-pelan masuk mode belajar!",
+    ],
   },
 ];
+
+function pickFreshAffirmation(moodId: MoodId, exclude?: string): string {
+  const opt = MOOD_OPTIONS.find((m) => m.id === moodId);
+  if (!opt || opt.affirmations.length === 0) return "";
+  const pool = opt.affirmations.filter((a) => a !== exclude);
+  const candidates = pool.length > 0 ? pool : opt.affirmations;
+  const idx = Math.floor(Math.random() * candidates.length);
+  return candidates[idx];
+}
+
+function formatShortDayIndo(dateKey: string): string {
+  const [y, m, d] = dateKey.split("-").map(Number);
+  if (!y || !m || !d) return dateKey;
+  const dt = new Date(Date.UTC(y, m - 1, d, 5, 0, 0));
+  return new Intl.DateTimeFormat("id-ID", {
+    weekday: "short",
+    timeZone: "Asia/Jakarta",
+  }).format(dt);
+}
 
 function getTodayWibInfo(): { greeting: string; dayName: DayOfWeek; dateLabel: string; dateKey: string } {
   const now = new Date();
@@ -158,6 +206,7 @@ export default function HomeTab({
   courses,
   todos,
   quickNotes,
+  moodCheckins,
   onRefresh,
   onNotify,
 }: HomeTabProps) {
@@ -171,30 +220,86 @@ export default function HomeTab({
     [sortedDeadlines]
   );
 
-  // Sapaan harian + Rangkuman Hari Ini + Mood Check-in (persisted per tanggal)
+  // Sapaan harian + Rangkuman Hari Ini + Mood Check-in (tersinkron di Supabase)
   const todayInfo = useMemo(() => getTodayWibInfo(), []);
   const todayCourses = useMemo(
     () => sortedCourses.filter((c) => c.day_of_week === todayInfo.dayName),
     [sortedCourses, todayInfo.dayName]
   );
-  const [selectedMood, setSelectedMood] = useState<MoodId | null>(null);
+
+  const serverTodayMood = useMemo(
+    () => moodCheckins.find((m) => m.checkin_date === todayInfo.dateKey) ?? null,
+    [moodCheckins, todayInfo.dateKey]
+  );
+
+  const [selectedMood, setSelectedMood] = useState<MoodId | null>(
+    serverTodayMood?.mood ?? null
+  );
+  const [moodMessage, setMoodMessage] = useState<string>(
+    serverTodayMood?.note_message || ""
+  );
+  const [savingMood, setSavingMood] = useState(false);
 
   useEffect(() => {
+    if (serverTodayMood) {
+      setSelectedMood(serverTodayMood.mood);
+      setMoodMessage(
+        serverTodayMood.note_message || pickFreshAffirmation(serverTodayMood.mood)
+      );
+      return;
+    }
     if (typeof window === "undefined") return;
     const saved = window.localStorage.getItem(`peen-os-mood-${todayInfo.dateKey}`) as MoodId | null;
     if (saved && MOOD_OPTIONS.some((m) => m.id === saved)) {
       setSelectedMood(saved);
+      setMoodMessage((prev) => prev || pickFreshAffirmation(saved));
     }
-  }, [todayInfo.dateKey]);
+  }, [serverTodayMood, todayInfo.dateKey]);
 
-  function handleSelectMood(moodId: MoodId) {
-    setSelectedMood(moodId);
-    if (typeof window !== "undefined") {
-      window.localStorage.setItem(`peen-os-mood-${todayInfo.dateKey}`, moodId);
+  async function saveMoodToServer(moodId: MoodId, message: string) {
+    setSavingMood(true);
+    try {
+      const res = await fetch("/api/mood", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          checkin_date: todayInfo.dateKey,
+          mood: moodId,
+          note_message: message,
+        }),
+      });
+      if (res.ok) {
+        await onRefresh();
+      }
+    } catch {
+      // Tetap tampil lokal jika jaringan lambat
+    } finally {
+      setSavingMood(false);
     }
   }
 
+  function handleSelectMood(moodId: MoodId) {
+    const freshMsg = pickFreshAffirmation(moodId, moodMessage);
+    setSelectedMood(moodId);
+    setMoodMessage(freshMsg);
+    if (typeof window !== "undefined") {
+      window.localStorage.setItem(`peen-os-mood-${todayInfo.dateKey}`, moodId);
+    }
+    void saveMoodToServer(moodId, freshMsg);
+  }
+
+  function handleShuffleMoodQuote() {
+    if (!selectedMood) return;
+    const freshMsg = pickFreshAffirmation(selectedMood, moodMessage);
+    setMoodMessage(freshMsg);
+    void saveMoodToServer(selectedMood, freshMsg);
+  }
+
   const activeMoodObj = MOOD_OPTIONS.find((m) => m.id === selectedMood) ?? null;
+  const recentMoodStrip = useMemo(
+    () => [...moodCheckins].slice(0, 7).reverse(),
+    [moodCheckins]
+  );
 
   // Course modal state
   const [courseModalOpen, setCourseModalOpen] = useState(false);
@@ -504,8 +609,44 @@ export default function HomeTab({
         </div>
 
         {activeMoodObj && (
-          <div className="mt-4 rounded-2xl border border-pink-100 bg-gradient-to-r from-pink-50/90 via-rose-50/60 to-white px-4 py-2.5 text-xs sm:text-sm text-rose-900">
-            {activeMoodObj.emoji} {activeMoodObj.affirmation}
+          <div className="mt-4 rounded-2xl border border-pink-100 bg-gradient-to-r from-pink-50/90 via-rose-50/60 to-white px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+            <p className="text-xs sm:text-sm text-rose-900 leading-relaxed">
+              <span className="mr-1.5">{activeMoodObj.emoji}</span>
+              {moodMessage || activeMoodObj.affirmations[0]}
+            </p>
+            <button
+              type="button"
+              disabled={savingMood}
+              onClick={handleShuffleMoodQuote}
+              className="inline-flex items-center gap-1 self-start sm:self-center shrink-0 text-[11px] font-bold px-2.5 py-1.5 rounded-xl bg-white border border-pink-200 text-pink-700 hover:bg-pink-50 transition"
+            >
+              <Sparkles className="w-3 h-3" />
+              Ganti Kalimat
+            </button>
+          </div>
+        )}
+
+        {recentMoodStrip.length > 0 && (
+          <div className="mt-3 flex flex-wrap items-center gap-1.5 text-[11px] text-rose-800/75">
+            <span className="font-semibold mr-1">Jejak mood minggu ini:</span>
+            {recentMoodStrip.map((entry) => {
+              const opt = MOOD_OPTIONS.find((m) => m.id === entry.mood);
+              const isToday = entry.checkin_date === todayInfo.dateKey;
+              return (
+                <span
+                  key={entry.checkin_date}
+                  title={`${entry.checkin_date}: ${opt?.label ?? entry.mood}`}
+                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border ${
+                    isToday
+                      ? "bg-pink-100/90 border-pink-300 text-rose-900 font-bold"
+                      : "bg-white/80 border-pink-100 text-rose-800/80"
+                  }`}
+                >
+                  <span>{formatShortDayIndo(entry.checkin_date)}</span>
+                  <span>{opt?.emoji ?? "✨"}</span>
+                </span>
+              );
+            })}
           </div>
         )}
       </section>

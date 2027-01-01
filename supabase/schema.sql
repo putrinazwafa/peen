@@ -196,6 +196,28 @@ CREATE TABLE IF NOT EXISTS public.app_settings (
 ALTER TABLE public.app_settings ENABLE ROW LEVEL SECURITY;
 
 -- ============================================================================
+-- 6E. Simpan catatan pilihan Tutor AI, pengingat kelas, & Mood Check-in
+-- ============================================================================
+ALTER TABLE public.study_sessions
+  ADD COLUMN IF NOT EXISTS saved_tutor_notes JSONB NOT NULL DEFAULT '[]'::jsonb;
+
+ALTER TABLE public.courses
+  ADD COLUMN IF NOT EXISTS last_reminded_date DATE;
+
+CREATE TABLE IF NOT EXISTS public.mood_checkins (
+  checkin_date DATE PRIMARY KEY,
+  mood TEXT NOT NULL CHECK (mood IN ('semangat', 'santai', 'capek', 'kopi')),
+  note_message TEXT NOT NULL DEFAULT '',
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TRIGGER set_mood_checkins_updated_at
+  BEFORE UPDATE ON public.mood_checkins
+  FOR EACH ROW EXECUTE FUNCTION public.handle_updated_at();
+
+ALTER TABLE public.mood_checkins ENABLE ROW LEVEL SECURITY;
+
+-- ============================================================================
 -- 7. Fungsi RPC opsional untuk Reset Semester secara atomik
 --    Menghapus semua courses (otomatis cascade ke todos & materials)
 --    Note: study_sessions tetap dipertahankan (course_id -> NULL) kecuali

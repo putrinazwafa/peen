@@ -1723,7 +1723,11 @@ export default function StudyBuddyTab({
 
                     {/* MODE 4: TANYA TUTOR AI PER MATERI */}
                     {mode === "tutor" && (
-                      <StudyTutorPanel session={session} onNotify={onNotify} />
+                      <StudyTutorPanel
+                        session={session}
+                        onRefresh={onRefresh}
+                        onNotify={onNotify}
+                      />
                     )}
                   </div>
                 )}

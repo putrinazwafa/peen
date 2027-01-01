@@ -2,13 +2,56 @@ import { NextResponse } from "next/server";
 import { formatDeadlineWIB, PRIORITY_LABELS } from "@/lib/date";
 import { getSupabaseAdmin } from "@/lib/supabase";
 import { escapeTelegramHtml, sendTelegramMessage } from "@/lib/telegram";
-import type { Todo } from "@/types";
+import { DAYS_OF_WEEK, type Course, type DayOfWeek, type Todo } from "@/types";
 
 export const dynamic = "force-dynamic";
 
 interface DueTodoRow extends Todo {
   reminded_soon_at?: string | null;
   reminded_due_at?: string | null;
+}
+
+interface CourseAlertRow extends Course {
+  last_reminded_date?: string | null;
+}
+
+function getWibClock(now: Date): {
+  dateKey: string;
+  dayName: DayOfWeek;
+  nowMinutes: number;
+} {
+  const dateKey = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Jakarta",
+  }).format(now);
+
+  const weekdayRaw = new Intl.DateTimeFormat("id-ID", {
+    weekday: "long",
+    timeZone: "Asia/Jakarta",
+  }).format(now);
+  const dayName = (DAYS_OF_WEEK.find(
+    (d) => d.toLowerCase() === weekdayRaw.toLowerCase()
+  ) ?? "Senin") as DayOfWeek;
+
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+    timeZone: "Asia/Jakarta",
+  }).formatToParts(now);
+
+  const hour = Number(parts.find((p) => p.type === "hour")?.value ?? "0");
+  const minute = Number(parts.find((p) => p.type === "minute")?.value ?? "0");
+  return { dateKey, dayName, nowMinutes: hour * 60 + minute };
+}
+
+function parseTimeToMinutes(raw: string): number | null {
+  const normalized = raw.trim().replace(".", ":");
+  const match = normalized.match(/^(\d{1,2}):(\d{2})$/);
+  if (!match) return null;
+  const h = Number(match[1]);
+  const m = Number(match[2]);
+  if (h < 0 || h > 23 || m < 0 || m > 59) return null;
+  return h * 60 + m;
 }
 
 async function isAuthorized(request: Request): Promise<boolean> {
@@ -130,7 +173,53 @@ async function handleDueCheck(request: Request) {
       }
     }
 
-    return NextResponse.json({ ok: true, sentSoon, sentDue });
+    // 3. Pengingat Jadwal Kuliah real-time (H-15 menit sebelum kelas mulai, WIB)
+    const wib = getWibClock(now);
+    const { data: todayCoursesData, error: courseErr } = await supabase
+      .from("courses")
+      .select("*")
+      .eq("day_of_week", wib.dayName);
+
+    if (courseErr) throw courseErr;
+
+    let sentClasses = 0;
+    const todayCourses = (todayCoursesData ?? []) as CourseAlertRow[];
+    for (const course of todayCourses) {
+      if (course.last_reminded_date === wib.dateKey) continue;
+      const startMin = parseTimeToMinutes(course.start_time || "");
+      if (startMin === null) continue;
+
+      const diffMin = startMin - wib.nowMinutes;
+      if (diffMin >= -5 && diffMin <= 20) {
+        const headerText =
+          diffMin > 0
+            ? `🔔 <b>Halo Peen! ${diffMin} Menit Lagi Masuk Kelas!</b>`
+            : "🔔 <b>Halo Peen! Kelas Dimulai Sekarang!</b>";
+
+        const codeBadge = course.code && course.code !== "-" ? ` (${escapeTelegramHtml(course.code)})` : "";
+        const classMsg = [
+          headerText,
+          "",
+          `📚 <b>${escapeTelegramHtml(course.name)}</b>${codeBadge}`,
+          `⏰ <b>${escapeTelegramHtml(course.start_time)} – ${escapeTelegramHtml(course.end_time)} WIB</b>`,
+          course.room && course.room !== "-" ? `🏫 Ruang: <b>${escapeTelegramHtml(course.room)}</b>` : "",
+          course.lecturer ? `👩‍🏫 Dosen: ${escapeTelegramHtml(course.lecturer)}` : "",
+          "",
+          "Semangat kuliahnya, Peen! Jangan lupa absen &amp; siapkan catatan ya ✨",
+        ]
+          .filter(Boolean)
+          .join("\n");
+
+        await sendTelegramMessage(chatId, classMsg);
+        await supabase
+          .from("courses")
+          .update({ last_reminded_date: wib.dateKey })
+          .eq("id", course.id);
+        sentClasses++;
+      }
+    }
+
+    return NextResponse.json({ ok: true, sentSoon, sentDue, sentClasses });
   } catch (error) {
     const message = error instanceof Error ? error.message : "Gagal memeriksa deadline tepat waktu.";
     return NextResponse.json({ error: message }, { status: 500 });

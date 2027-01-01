@@ -23,6 +23,7 @@ import type {
   Course,
   DashboardPayload,
   Material,
+  MoodCheckin,
   QuickNote,
   StudySession,
   TabId,
@@ -78,6 +79,7 @@ export default function StudentOS() {
   const [materials, setMaterials] = useState<Material[]>([]);
   const [studySessions, setStudySessions] = useState<StudySession[]>([]);
   const [quickNotes, setQuickNotes] = useState<QuickNote[]>([]);
+  const [moodCheckins, setMoodCheckins] = useState<MoodCheckin[]>([]);
   const [configured, setConfigured] = useState<boolean>(true);
   const [loading, setLoading] = useState<boolean>(true);
   const [refreshing, setRefreshing] = useState<boolean>(false);
@@ -147,6 +149,7 @@ export default function StudentOS() {
       setMaterials(data.materials ?? []);
       setStudySessions(data.studySessions ?? []);
       setQuickNotes(data.quickNotes ?? []);
+      setMoodCheckins(data.moodCheckins ?? []);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Gagal terhubung ke server.");
     } finally {
@@ -215,11 +218,11 @@ export default function StudentOS() {
               </div>
             </div>
 
-            {/* 3 Main Tabs + Desktop Install & Refresh */}
-            <div className="flex items-center gap-2">
+            {/* 3 Main Tabs (Desktop) + Desktop Install & Refresh */}
+            <div className="hidden md:flex items-center gap-2">
               <nav
                 aria-label="Navigasi Utama"
-                className="grid grid-cols-3 md:flex items-center gap-1.5 w-full md:w-auto rounded-2xl bg-white/75 border border-slate-200/70 p-1"
+                className="flex items-center gap-1.5 rounded-2xl bg-white/75 border border-slate-200/70 p-1"
               >
                 <button
                   type="button"
@@ -319,7 +322,7 @@ export default function StudentOS() {
       {/* ====================================================================
           MAIN CONTENT AREA
          ==================================================================== */}
-      <main className="max-w-6xl mx-auto px-4 sm:px-6 py-6 sm:py-8 pb-16">
+      <main className="max-w-6xl mx-auto px-4 sm:px-6 py-5 sm:py-8 pb-28 md:pb-16">
         {!configured && (
           <div className="mb-6 rounded-3xl border border-amber-300 bg-amber-50/95 p-5 text-amber-950 shadow-sm flex items-start gap-3">
             <AlertCircle className="w-5 h-5 text-amber-600 mt-0.5 shrink-0" />
@@ -361,6 +364,7 @@ export default function StudentOS() {
                 courses={courses}
                 todos={todos}
                 quickNotes={quickNotes}
+                moodCheckins={moodCheckins}
                 onRefresh={() => loadDashboard(true)}
                 onNotify={showToast}
               />
@@ -447,10 +451,107 @@ export default function StudentOS() {
       )}
 
       {/* ====================================================================
+          MOBILE / PWA BOTTOM NAVIGATION BAR (KHUSUS HP & APLIKASI TERINSTALL)
+         ==================================================================== */}
+      <nav
+        aria-label="Navigasi Bawah HP"
+        className={`md:hidden fixed bottom-0 inset-x-0 z-40 border-t backdrop-blur-xl shadow-[0_-6px_24px_rgba(15,23,42,0.08)] px-3 pt-2 pb-[max(0.6rem,env(safe-area-inset-bottom))] transition-colors duration-300 ${theme.headerClass}`}
+      >
+        <div className="grid grid-cols-3 gap-1.5 max-w-md mx-auto">
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTab("home");
+              window.scrollTo({ top: 0, behavior: "smooth" });
+            }}
+            className={`relative flex flex-col items-center justify-center gap-1 py-2 px-2 rounded-2xl transition ${
+              activeTab === "home"
+                ? "bg-gradient-to-r from-pink-500 to-rose-500 text-white shadow-sm"
+                : "text-slate-600 hover:bg-pink-50/70"
+            }`}
+          >
+            <div className="relative">
+              <Home className="w-5 h-5" />
+              {activeTodoCount > 0 && (
+                <span
+                  className={`absolute -top-1.5 -right-2.5 min-w-[18px] h-[18px] px-1 rounded-full text-[10px] font-bold flex items-center justify-center ${
+                    activeTab === "home"
+                      ? "bg-white text-pink-600"
+                      : "bg-pink-500 text-white"
+                  }`}
+                >
+                  {activeTodoCount}
+                </span>
+              )}
+            </div>
+            <span className="text-[11px] font-bold leading-none">Home</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTab("materials");
+              window.scrollTo({ top: 0, behavior: "smooth" });
+            }}
+            className={`relative flex flex-col items-center justify-center gap-1 py-2 px-2 rounded-2xl transition ${
+              activeTab === "materials"
+                ? "bg-gradient-to-r from-[#8D5B34] to-[#6F4322] text-white shadow-sm"
+                : "text-slate-600 hover:bg-[#F7EDE2]/70"
+            }`}
+          >
+            <div className="relative">
+              <BookOpen className="w-5 h-5" />
+              {materials.length > 0 && (
+                <span
+                  className={`absolute -top-1.5 -right-2.5 min-w-[18px] h-[18px] px-1 rounded-full text-[10px] font-bold flex items-center justify-center ${
+                    activeTab === "materials"
+                      ? "bg-white text-[#7F4F24]"
+                      : "bg-[#8D5B34] text-white"
+                  }`}
+                >
+                  {materials.length}
+                </span>
+              )}
+            </div>
+            <span className="text-[11px] font-bold leading-none">Materi</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTab("study");
+              window.scrollTo({ top: 0, behavior: "smooth" });
+            }}
+            className={`relative flex flex-col items-center justify-center gap-1 py-2 px-2 rounded-2xl transition ${
+              activeTab === "study"
+                ? "bg-gradient-to-r from-sky-500 to-blue-500 text-white shadow-sm"
+                : "text-slate-600 hover:bg-sky-50/70"
+            }`}
+          >
+            <div className="relative">
+              <Brain className="w-5 h-5" />
+              {studySessions.length > 0 && (
+                <span
+                  className={`absolute -top-1.5 -right-2.5 min-w-[18px] h-[18px] px-1 rounded-full text-[10px] font-bold flex items-center justify-center ${
+                    activeTab === "study"
+                      ? "bg-white text-sky-600"
+                      : "bg-sky-500 text-white"
+                  }`}
+                >
+                  {studySessions.length}
+                </span>
+              )}
+            </div>
+            <span className="text-[11px] font-bold leading-none">Study Buddy</span>
+          </button>
+        </div>
+      </nav>
+
+      {/* ====================================================================
           TOAST NOTIFICATION
          ==================================================================== */}
       {toast && (
-        <div className="fixed bottom-5 right-5 z-50 max-w-sm">
+        <div className="fixed bottom-24 md:bottom-5 right-4 md:right-5 left-4 md:left-auto z-50 md:max-w-sm">
           <div
             className={`flex items-center gap-2.5 rounded-2xl px-4 py-3 text-sm font-semibold shadow-xl border ${
               toast.type === "error"

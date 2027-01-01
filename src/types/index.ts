@@ -111,6 +111,23 @@ export interface TutorMessage {
   visual?: TutorVisual | null;
 }
 
+export interface SavedTutorNote {
+  id: string;
+  question: string;
+  answer: string;
+  visual?: TutorVisual | null;
+  saved_at: string;
+}
+
+export type MoodId = "semangat" | "santai" | "capek" | "kopi";
+
+export interface MoodCheckin {
+  checkin_date: string;
+  mood: MoodId;
+  note_message: string;
+  updated_at?: string;
+}
+
 export type NoteColor = "pink" | "cream" | "sky" | "lavender";
 
 export interface QuickNote {
@@ -134,6 +151,7 @@ export interface StudySession {
   quiz: QuizQuestion[];
   quiz_attempts?: QuizAttempt[];
   wrong_questions?: QuizQuestion[];
+  saved_tutor_notes?: SavedTutorNote[];
   created_at: string;
   updated_at: string;
 }
@@ -144,5 +162,6 @@ export interface DashboardPayload {
   materials: Material[];
   studySessions: StudySession[];
   quickNotes: QuickNote[];
+  moodCheckins?: MoodCheckin[];
   configured: boolean;
 }
