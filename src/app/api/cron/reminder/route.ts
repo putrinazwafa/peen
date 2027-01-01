@@ -6,17 +6,26 @@ import {
   sortDeadlines,
 } from "@/lib/date";
 import { getSupabaseAdmin } from "@/lib/supabase";
-import { escapeTelegramHtml, sendTelegramMessage } from "@/lib/telegram";
+import {
+  escapeTelegramHtml,
+  sendTelegramMessage,
+  type InlineKeyboardButton,
+} from "@/lib/telegram";
 import type { Todo } from "@/types";
 
 export const dynamic = "force-dynamic";
 
+function truncateLabel(text: string, max = 36): string {
+  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+}
+
 export async function GET(request: Request) {
+  const { searchParams } = new URL(request.url);
+
   // Validasi CRON_SECRET (Vercel Cron otomatis mengirim Authorization: Bearer <CRON_SECRET>)
   const cronSecret = process.env.CRON_SECRET?.trim();
   if (cronSecret) {
     const authHeader = request.headers.get("authorization");
-    const { searchParams } = new URL(request.url);
     const querySecret = searchParams.get("secret");
 
     if (authHeader !== `Bearer ${cronSecret}` && querySecret !== cronSecret) {
@@ -31,6 +40,12 @@ export async function GET(request: Request) {
       { status: 500 }
     );
   }
+
+  const slot = searchParams.get("slot") === "siang" ? "siang" : "pagi";
+  const headerTitle =
+    slot === "siang"
+      ? "☀️ <b>Pengingat Siang Student OS (12.00 WIB)</b>"
+      : "🌅 <b>Selamat Pagi! Pengingat Student OS (08.00 WIB)</b>";
 
   try {
     const supabase = getSupabaseAdmin();
@@ -48,13 +63,13 @@ export async function GET(request: Request) {
       await sendTelegramMessage(
         chatId,
         [
-          "🌅 <b>Selamat Pagi! Pengingat Student OS (07.00 WIB)</b>",
+          headerTitle,
           "",
           "🎉 Semua tugas saat ini sudah beres! Tidak ada deadline yang tertunda.",
-          "Manfaatkan waktu luangmu untuk review Flashcard di Tab 3 Study Buddy ya! ✨",
+          "Manfaatkan waktu luangmu untuk review Flashcard di Study Buddy ya! ✨",
         ].join("\n")
       );
-      return NextResponse.json({ ok: true, count: 0 });
+      return NextResponse.json({ ok: true, slot, count: 0 });
     }
 
     const doTodayList: string[] = [];
@@ -84,7 +99,7 @@ export async function GET(request: Request) {
     }
 
     const sections: string[] = [
-      "🌸 <b>Selamat Pagi! Pengingat Harian Student OS</b>",
+      headerTitle,
       `Total tugas belum selesai: <b>${pendingTodos.length} tugas</b>`,
     ];
 
@@ -100,16 +115,30 @@ export async function GET(request: Request) {
       sections.push(
         "",
         "📌 <b>Deadline Mendatang:</b>",
-        upcomingList.slice(0, 5).join("\n\n")
+        upcomingList.slice(0, 6).join("\n\n")
       );
     }
 
-    sections.push("", "Semangat kuliah hari ini! 💪✨");
+    sections.push(
+      "",
+      "👇 <i>Sudah selesai mengerjakan salah satu tugas di atas? Langsung klik tombolnya di bawah ini untuk mencentang otomatis!</i>"
+    );
 
-    await sendTelegramMessage(chatId, sections.join("\n"));
+    // Sertakan tombol 1-klik "Selesai" langsung di bawah pesan pengingat
+    const doneButtons: InlineKeyboardButton[][] = pendingTodos.slice(0, 8).map((todo) => [
+      {
+        text: `✅ Selesai: ${truncateLabel(todo.title)}`,
+        callback_data: `todo_done:${todo.id}`,
+      },
+    ]);
+
+    await sendTelegramMessage(chatId, sections.join("\n"), {
+      inline_keyboard: doneButtons,
+    });
 
     return NextResponse.json({
       ok: true,
+      slot,
       totalPending: pendingTodos.length,
       urgentToday: doTodayList.length,
     });

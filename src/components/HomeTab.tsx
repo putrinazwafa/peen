@@ -654,7 +654,7 @@ export default function HomeTab({
               Daftar Deadline & Prioritas Hari Ini
             </h2>
             <p className="text-sm text-rose-900/70 mt-0.5">
-              Otomatis tersinkronisasi dari To-Do List yang belum selesai & dikirim ke Telegram tiap pukul 07.00 WIB.
+              Otomatis tersinkronisasi dari To-Do List yang belum selesai & dikirim ke Telegram tiap pukul 08.00 dan 12.00 WIB.
             </p>
           </div>
 

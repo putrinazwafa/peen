@@ -1,8 +1,12 @@
 {
   "crons": [
     {
-      "path": "/api/cron/reminder",
-      "schedule": "0 0 * * *"
+      "path": "/api/cron/reminder?slot=pagi",
+      "schedule": "0 1 * * *"
+    },
+    {
+      "path": "/api/cron/reminder?slot=siang",
+      "schedule": "0 5 * * *"
     }
   ]
 }

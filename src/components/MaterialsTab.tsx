@@ -235,9 +235,8 @@ export default function MaterialsTab({
           <Send className="w-4 h-4 text-[#8B5A3C] mt-0.5 shrink-0" />
           <div>
             <span className="font-semibold">Input Super Gampang dari Telegram:</span> cukup{" "}
-            <strong>langsung kirim file PPT/PDF atau link Google Drive</strong> ke bot (tanpa ketik{" "}
-            <code className="font-mono text-xs">/materi</code>), lalu klik tombol{" "}
-            <strong>📚 Simpan ke Materi (Tab 2)</strong> dan pilih Mata Kuliah-nya!
+            <strong>langsung kirim file PPT/PDF atau link Google Drive</strong> ke bot, lalu klik tombol{" "}
+            <strong>📚 Simpan ke Materi</strong> dan pilih Mata Kuliah-nya!
           </div>
         </div>
 

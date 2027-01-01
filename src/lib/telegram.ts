@@ -17,15 +17,17 @@ export interface ReplyKeyboardMarkup {
 
 export type TelegramReplyMarkup = InlineKeyboardMarkup | ReplyKeyboardMarkup;
 
-export const BTN_MATERI = "📚 Simpan Materi (Tab 2)";
-export const BTN_STUDY = "🧠 Study Buddy AI (Tab 3)";
+export const BTN_MATERI = "📚 Simpan Materi";
+export const BTN_STUDY = "🧠 Study Buddy AI";
 export const BTN_DEADLINE = "⏰ Cek Deadline";
+export const BTN_TUGAS_SELESAI = "✅ Tugas Selesai";
 export const BTN_JADWAL = "📅 Jadwal Kuliah";
 
 export const MAIN_MENU_KEYBOARD: ReplyKeyboardMarkup = {
   keyboard: [
     [{ text: BTN_MATERI }, { text: BTN_STUDY }],
-    [{ text: BTN_DEADLINE }, { text: BTN_JADWAL }],
+    [{ text: BTN_DEADLINE }, { text: BTN_TUGAS_SELESAI }],
+    [{ text: BTN_JADWAL }],
   ],
   resize_keyboard: true,
   is_persistent: true,
