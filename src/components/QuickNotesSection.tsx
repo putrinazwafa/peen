@@ -143,7 +143,7 @@ export default function QuickNotesSection({
       <div className="mb-5">
         <div className="inline-flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-pink-600 bg-pink-50 border border-pink-200/70 px-3 py-1 rounded-full mb-2">
           <StickyNote className="w-3.5 h-3.5" />
-          Bagian 4 • Sticky Notes Pastel
+          Bagian 5 • Sticky Notes Pastel
         </div>
         <h2 className="font-display text-2xl font-bold text-rose-950">Catatan Kilat Peen</h2>
         <p className="text-sm text-rose-900/70 mt-0.5">

@@ -43,9 +43,22 @@ export async function POST(request: Request) {
     }
 
     const supabase = getSupabaseAdmin();
+    let semesterId: string | null = body.semester_id ? String(body.semester_id).trim() : null;
+    if (!semesterId) {
+      const { data: activeSem } = await supabase
+        .from("semesters")
+        .select("id")
+        .eq("is_active", true)
+        .order("created_at", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      semesterId = activeSem?.id ?? null;
+    }
+
     const { data, error } = await supabase
       .from("courses")
       .insert({
+        semester_id: semesterId,
         code,
         name,
         day_of_week,

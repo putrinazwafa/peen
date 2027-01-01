@@ -140,10 +140,19 @@ export async function POST(request: Request) {
     });
 
     const supabase = getSupabaseAdmin();
+    const { data: activeSem } = await supabase
+      .from("semesters")
+      .select("id")
+      .eq("is_active", true)
+      .order("created_at", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+
     const { data, error } = await supabase
       .from("study_sessions")
       .insert({
         course_id: courseId,
+        semester_id: activeSem?.id ?? null,
         title: pack.title,
         source_type: sourceType,
         raw_excerpt: (finalTextContent || titleHint).slice(0, 12000),

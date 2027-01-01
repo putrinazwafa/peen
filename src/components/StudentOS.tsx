@@ -24,7 +24,9 @@ import type {
   DashboardPayload,
   Material,
   MoodCheckin,
+  ProjectItem,
   QuickNote,
+  Semester,
   StudySession,
   TabId,
   Todo,
@@ -80,6 +82,8 @@ export default function StudentOS() {
   const [studySessions, setStudySessions] = useState<StudySession[]>([]);
   const [quickNotes, setQuickNotes] = useState<QuickNote[]>([]);
   const [moodCheckins, setMoodCheckins] = useState<MoodCheckin[]>([]);
+  const [semesters, setSemesters] = useState<Semester[]>([]);
+  const [projects, setProjects] = useState<ProjectItem[]>([]);
   const [configured, setConfigured] = useState<boolean>(true);
   const [loading, setLoading] = useState<boolean>(true);
   const [refreshing, setRefreshing] = useState<boolean>(false);
@@ -150,6 +154,8 @@ export default function StudentOS() {
       setStudySessions(data.studySessions ?? []);
       setQuickNotes(data.quickNotes ?? []);
       setMoodCheckins(data.moodCheckins ?? []);
+      setSemesters(data.semesters ?? []);
+      setProjects(data.projects ?? []);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Gagal terhubung ke server.");
     } finally {
@@ -164,6 +170,7 @@ export default function StudentOS() {
 
   const theme = TAB_THEME[activeTab];
   const activeTodoCount = todos.filter((t) => !t.is_completed).length;
+  const activeSemester = semesters.find((s) => s.is_active) ?? semesters[0] ?? null;
 
   return (
     <div className={`min-h-screen transition-colors duration-500 ${theme.bgClass}`}>
@@ -365,6 +372,9 @@ export default function StudentOS() {
                 todos={todos}
                 quickNotes={quickNotes}
                 moodCheckins={moodCheckins}
+                semesters={semesters}
+                activeSemester={activeSemester}
+                projects={projects}
                 onRefresh={() => loadDashboard(true)}
                 onNotify={showToast}
               />
@@ -374,6 +384,8 @@ export default function StudentOS() {
               <MaterialsTab
                 courses={courses}
                 materials={materials}
+                semesters={semesters}
+                activeSemester={activeSemester}
                 onRefresh={() => loadDashboard(true)}
                 onNotify={showToast}
               />
@@ -382,6 +394,8 @@ export default function StudentOS() {
             {activeTab === "study" && (
               <StudyBuddyTab
                 studySessions={studySessions}
+                semesters={semesters}
+                activeSemester={activeSemester}
                 onRefresh={() => loadDashboard(true)}
                 onNotify={showToast}
               />

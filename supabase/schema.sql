@@ -218,6 +218,49 @@ CREATE TRIGGER set_mood_checkins_updated_at
 ALTER TABLE public.mood_checkins ENABLE ROW LEVEL SECURITY;
 
 -- ============================================================================
+-- 6F. Arsip Semester (semesters) & Progress Tracker KKP / Proyek Besar (projects)
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS public.semesters (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  name TEXT NOT NULL,
+  semester_number INTEGER NOT NULL DEFAULT 5,
+  is_active BOOLEAN NOT NULL DEFAULT FALSE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TRIGGER set_semesters_updated_at
+  BEFORE UPDATE ON public.semesters
+  FOR EACH ROW EXECUTE FUNCTION public.handle_updated_at();
+
+ALTER TABLE public.semesters ENABLE ROW LEVEL SECURITY;
+
+ALTER TABLE public.courses
+  ADD COLUMN IF NOT EXISTS semester_id UUID REFERENCES public.semesters(id) ON DELETE SET NULL;
+
+ALTER TABLE public.study_sessions
+  ADD COLUMN IF NOT EXISTS semester_id UUID REFERENCES public.semesters(id) ON DELETE SET NULL;
+
+CREATE TABLE IF NOT EXISTS public.projects (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  title TEXT NOT NULL,
+  category TEXT NOT NULL DEFAULT 'KKP',
+  supervisor TEXT NOT NULL DEFAULT '',
+  target_date DATE,
+  milestones JSONB NOT NULL DEFAULT '[]'::jsonb,
+  revisions JSONB NOT NULL DEFAULT '[]'::jsonb,
+  is_archived BOOLEAN NOT NULL DEFAULT FALSE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TRIGGER set_projects_updated_at
+  BEFORE UPDATE ON public.projects
+  FOR EACH ROW EXECUTE FUNCTION public.handle_updated_at();
+
+ALTER TABLE public.projects ENABLE ROW LEVEL SECURITY;
+
+-- ============================================================================
 -- 7. Fungsi RPC opsional untuk Reset Semester secara atomik
 --    Menghapus semua courses (otomatis cascade ke todos & materials)
 --    Note: study_sessions tetap dipertahankan (course_id -> NULL) kecuali

@@ -2,6 +2,7 @@
 
 import React, { useEffect, useMemo, useState } from "react";
 import {
+  Archive,
   BookOpen,
   CheckCircle2,
   Edit3,
@@ -20,11 +21,13 @@ import {
 } from "lucide-react";
 import { formatShortDate, sortCourses } from "@/lib/date";
 import { uploadFileToStorage } from "@/lib/upload";
-import type { Course, Material } from "@/types";
+import type { Course, Material, Semester } from "@/types";
 
 interface MaterialsTabProps {
   courses: Course[];
   materials: Material[];
+  semesters: Semester[];
+  activeSemester: Semester | null;
   onRefresh: () => Promise<void>;
   onNotify: (message: string, type?: "success" | "error") => void;
 }
@@ -56,10 +59,25 @@ function getLinkMeta(url: string): { label: string; isPpt: boolean } {
 export default function MaterialsTab({
   courses,
   materials,
+  semesters,
+  activeSemester,
   onRefresh,
   onNotify,
 }: MaterialsTabProps) {
-  const sortedCourses = useMemo(() => sortCourses(courses), [courses]);
+  const [semesterFilter, setSemesterFilter] = useState<string>(activeSemester?.id ?? "all");
+
+  useEffect(() => {
+    if (activeSemester?.id && semesterFilter === "all" && semesters.length === 1) {
+      setSemesterFilter(activeSemester.id);
+    }
+  }, [activeSemester?.id, semesterFilter, semesters.length]);
+
+  const filteredCourses = useMemo(() => {
+    if (semesterFilter === "all") return courses;
+    return courses.filter((c) => !c.semester_id || c.semester_id === semesterFilter);
+  }, [courses, semesterFilter]);
+
+  const sortedCourses = useMemo(() => sortCourses(filteredCourses), [filteredCourses]);
   const [selectedCourseId, setSelectedCourseId] = useState<string>("");
   const [searchQuery, setSearchQuery] = useState("");
 
@@ -214,6 +232,39 @@ export default function MaterialsTab({
             <h2 className="font-display text-2xl font-bold text-[#4A2C1D]">
               Pilih Mata Kuliah
             </h2>
+            {semesters.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5 mt-2.5">
+                {semesters.map((sem) => (
+                  <button
+                    key={sem.id}
+                    type="button"
+                    onClick={() => setSemesterFilter(sem.id)}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold border transition ${
+                      semesterFilter === sem.id
+                        ? "bg-[#7F4F24] text-white border-[#7F4F24] shadow-sm"
+                        : "bg-[#F6E8D8]/80 text-[#7F4F24] border-[#E5CEB6] hover:bg-[#EFE0CE]"
+                    }`}
+                  >
+                    <Archive className="w-3 h-3" />
+                    {sem.name}
+                    {sem.is_active ? " (Aktif)" : " (Arsip)"}
+                  </button>
+                ))}
+                {semesters.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={() => setSemesterFilter("all")}
+                    className={`px-3 py-1 rounded-full text-xs font-bold border transition ${
+                      semesterFilter === "all"
+                        ? "bg-[#7F4F24] text-white border-[#7F4F24]"
+                        : "bg-white text-[#7F4F24] border-[#E5CEB6] hover:bg-[#F6E8D8]"
+                    }`}
+                  >
+                    Semua Semester
+                  </button>
+                )}
+              </div>
+            )}
             <p className="text-sm text-[#7B5A45] mt-0.5">
               Daftar MK tersinkronisasi otomatis dari Tab 1. Mendukung upload langsung PPT/PDF maupun link Google Drive.
             </p>

@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   AlertCircle,
+  Archive,
   Award,
   BarChart3,
   BookMarked,
@@ -41,10 +42,12 @@ import {
 import StudyTutorPanel from "@/components/StudyTutorPanel";
 import { formatShortDate } from "@/lib/date";
 import { uploadFileToStorage } from "@/lib/upload";
-import type { FlashcardItem, QuizAttempt, QuizQuestion, StudySession } from "@/types";
+import type { FlashcardItem, QuizAttempt, QuizQuestion, Semester, StudySession } from "@/types";
 
 interface StudyBuddyTabProps {
   studySessions: StudySession[];
+  semesters: Semester[];
+  activeSemester: Semester | null;
   onRefresh: () => Promise<void>;
   onNotify: (message: string, type?: "success" | "error") => void;
 }
@@ -163,9 +166,17 @@ function evaluateGrade(percentage: number): {
 
 export default function StudyBuddyTab({
   studySessions,
+  semesters,
+  activeSemester,
   onRefresh,
   onNotify,
 }: StudyBuddyTabProps) {
+  const [semesterFilter, setSemesterFilter] = useState<string>("all");
+  const filteredSessions = useMemo(() => {
+    if (semesterFilter === "all") return studySessions;
+    return studySessions.filter((s) => !s.semester_id || s.semester_id === semesterFilter);
+  }, [studySessions, semesterFilter]);
+
   // Accordion: null = semua materi tertutup rapi
   const [expandedSessionId, setExpandedSessionId] = useState<string | null>(null);
   const [mode, setMode] = useState<StudyMode>("summary");
@@ -724,6 +735,37 @@ export default function StudyBuddyTab({
             <p className="text-sm text-slate-600 mt-0.5">
               Ringkasan, Flashcard 3D, Mini Quiz (Mode Latihan / Mode Ujian + Timer + Bank Soal Salah), dan Tanya Tutor AI per materi.
             </p>
+            {semesters.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5 mt-2.5">
+                <button
+                  type="button"
+                  onClick={() => setSemesterFilter("all")}
+                  className={`px-3 py-1 rounded-full text-xs font-bold border transition ${
+                    semesterFilter === "all"
+                      ? "bg-sky-600 text-white border-sky-600 shadow-sm"
+                      : "bg-sky-50 text-sky-700 border-sky-200 hover:bg-sky-100"
+                  }`}
+                >
+                  Semua ({studySessions.length})
+                </button>
+                {semesters.map((sem) => (
+                  <button
+                    key={sem.id}
+                    type="button"
+                    onClick={() => setSemesterFilter(sem.id)}
+                    className={`inline-flex items-center gap-1 px-3 py-1 rounded-full text-xs font-bold border transition ${
+                      semesterFilter === sem.id
+                        ? "bg-sky-600 text-white border-sky-600 shadow-sm"
+                        : "bg-white text-sky-700 border-sky-200 hover:bg-sky-50"
+                    }`}
+                  >
+                    <Archive className="w-3 h-3" />
+                    {sem.name}
+                    {sem.id === activeSemester?.id ? " (Aktif)" : " (Arsip)"}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
 
           <button
@@ -750,11 +792,11 @@ export default function StudyBuddyTab({
       {/* ====================================================================
           KOLEKSI MATERI (ACCORDION BUKA / TUTUP DENGAN TOMBOL PANAH)
          ==================================================================== */}
-      {studySessions.length === 0 ? (
+      {filteredSessions.length === 0 ? (
         <section className="rounded-3xl border border-dashed border-sky-300 bg-white/85 backdrop-blur-md p-10 text-center shadow-sky-soft">
           <Brain className="w-10 h-10 text-sky-500 mx-auto mb-3" />
           <h3 className="font-display text-xl font-bold text-slate-800">
-            Belum ada materi Study Buddy
+            Belum ada materi Study Buddy di filter ini
           </h3>
           <p className="text-sm text-slate-600 max-w-md mx-auto mt-1.5">
             Kirim file PPTX, PDF, foto papan tulis, atau teks ke Bot Telegram lalu klik{" "}
@@ -766,7 +808,7 @@ export default function StudyBuddyTab({
         <div className="space-y-4">
           <div className="flex items-center justify-between px-1">
             <p className="text-xs font-bold uppercase tracking-wider text-sky-900">
-              Koleksi Materi Belajar ({studySessions.length})
+              Koleksi Materi Belajar ({filteredSessions.length})
             </p>
             {expandedSessionId && (
               <button
@@ -780,7 +822,7 @@ export default function StudyBuddyTab({
             )}
           </div>
 
-          {studySessions.map((session) => {
+          {filteredSessions.map((session) => {
             const isOpen = session.id === expandedSessionId;
             const totalCards = session.flashcards?.length ?? 0;
             const doneCards = (session.flashcards ?? []).filter((c) => c.mastered).length;

@@ -3,6 +3,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
+  Archive,
   CalendarClock,
   CheckCircle2,
   Circle,
@@ -18,6 +19,7 @@ import {
   User,
   X,
 } from "lucide-react";
+import ProjectsSection from "@/components/ProjectsSection";
 import QuickNotesSection from "@/components/QuickNotesSection";
 import {
   formatDeadlineWIB,
@@ -34,7 +36,9 @@ import {
   type MoodCheckin,
   type MoodId,
   type PriorityLevel,
+  type ProjectItem,
   type QuickNote,
+  type Semester,
   type Todo,
 } from "@/types";
 
@@ -43,6 +47,9 @@ interface HomeTabProps {
   todos: Todo[];
   quickNotes: QuickNote[];
   moodCheckins: MoodCheckin[];
+  semesters: Semester[];
+  activeSemester: Semester | null;
+  projects: ProjectItem[];
   onRefresh: () => Promise<void>;
   onNotify: (message: string, type?: "success" | "error") => void;
 }
@@ -207,10 +214,80 @@ export default function HomeTab({
   todos,
   quickNotes,
   moodCheckins,
+  semesters,
+  activeSemester,
+  projects,
   onRefresh,
   onNotify,
 }: HomeTabProps) {
-  const sortedCourses = useMemo(() => sortCourses(courses), [courses]);
+  const activeSemesterCourses = useMemo(
+    () =>
+      courses.filter(
+        (c) => !activeSemester || !c.semester_id || c.semester_id === activeSemester.id
+      ),
+    [courses, activeSemester]
+  );
+  const sortedCourses = useMemo(
+    () => sortCourses(activeSemesterCourses),
+    [activeSemesterCourses]
+  );
+
+  // Arsip Semester modal state
+  const [semesterModalOpen, setSemesterModalOpen] = useState(false);
+  const [newSemesterNum, setNewSemesterNum] = useState<number>(
+    (activeSemester?.semester_number ?? 5) + 1
+  );
+  const [newSemesterName, setNewSemesterName] = useState<string>(
+    `Semester ${(activeSemester?.semester_number ?? 5) + 1}`
+  );
+  const [switchingSemester, setSwitchingSemester] = useState(false);
+
+  async function handleCreateNextSemester(e: React.FormEvent) {
+    e.preventDefault();
+    setSwitchingSemester(true);
+    try {
+      const res = await fetch("/api/semesters", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          semester_number: newSemesterNum,
+          name: newSemesterName.trim() || `Semester ${newSemesterNum}`,
+          set_active: true,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || "Gagal membuat semester baru.");
+      setSemesterModalOpen(false);
+      await onRefresh();
+      onNotify(
+        `Berhasil pindah ke ${json.data?.name || `Semester ${newSemesterNum}`}! Materi semester lama aman di Arsip.`
+      );
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : "Gagal membuat semester baru.", "error");
+    } finally {
+      setSwitchingSemester(false);
+    }
+  }
+
+  async function handleSwitchActiveSemester(semesterId: string) {
+    setSwitchingSemester(true);
+    try {
+      const res = await fetch("/api/semesters", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ active_semester_id: semesterId }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || "Gagal berpindah semester.");
+      setSemesterModalOpen(false);
+      await onRefresh();
+      onNotify(`Semester aktif diganti ke ${json.data?.name || "semester terpilih"}.`);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : "Gagal berpindah semester.", "error");
+    } finally {
+      setSwitchingSemester(false);
+    }
+  }
   const sortedDeadlines = useMemo(() => sortDeadlines(todos), [todos]);
   const urgentTodayDeadlines = useMemo(
     () =>
@@ -659,17 +736,17 @@ export default function HomeTab({
           <div>
             <div className="inline-flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-pink-600 bg-pink-50 border border-pink-200/70 px-3 py-1 rounded-full mb-2">
               <GraduationCap className="w-3.5 h-3.5" />
-              Bagian 1 • Master Data MK
+              Bagian 1 • {activeSemester ? activeSemester.name : "Master Data MK"}
             </div>
             <h2 className="font-display text-2xl font-bold text-rose-950">
-              Jadwal Kuliah Semester Ini
+              Jadwal Kuliah {activeSemester ? activeSemester.name : "Semester Ini"}
             </h2>
             <p className="text-sm text-rose-900/70 mt-0.5">
               Edit nama MK, dosen, atau jadwal di sini — otomatis sinkron ke To-Do, Deadline, dan Tab Materi.
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={openCreateCourseModal}
@@ -681,14 +758,27 @@ export default function HomeTab({
             <button
               type="button"
               onClick={() => {
+                const nextNum = Math.max(...semesters.map((s) => s.semester_number), 5) + 1;
+                setNewSemesterNum(nextNum);
+                setNewSemesterName(`Semester ${nextNum}`);
+                setSemesterModalOpen(true);
+              }}
+              className="inline-flex items-center gap-2 rounded-2xl border border-pink-200 bg-pink-50/90 hover:bg-pink-100 text-pink-800 font-semibold text-sm px-4 py-2.5 transition"
+            >
+              <Archive className="w-4 h-4" />
+              Arsip / Naik Semester
+            </button>
+            <button
+              type="button"
+              onClick={() => {
                 setResetConfirmInput("");
                 setResetIncludeStudy(false);
                 setResetStep(1);
               }}
-              className="inline-flex items-center gap-2 rounded-2xl border border-rose-200 bg-rose-50/90 hover:bg-rose-100 text-rose-700 font-semibold text-sm px-4 py-2.5 transition"
+              className="inline-flex items-center gap-2 rounded-2xl border border-rose-200 bg-rose-50/90 hover:bg-rose-100 text-rose-700 font-semibold text-sm px-3.5 py-2.5 transition"
             >
               <RotateCcw className="w-4 h-4" />
-              Reset Semester
+              Reset
             </button>
           </div>
         </div>
@@ -1139,13 +1229,145 @@ export default function HomeTab({
       </section>
 
       {/* ====================================================================
-          BAGIAN 4: CATATAN KILAT (STICKY NOTES PASTEL)
+          BAGIAN 4: PROGRESS TRACKER KKP / PROYEK BESAR
+         ==================================================================== */}
+      <ProjectsSection
+        projects={projects}
+        onRefresh={onRefresh}
+        onNotify={onNotify}
+      />
+
+      {/* ====================================================================
+          BAGIAN 5: CATATAN KILAT (STICKY NOTES PASTEL)
          ==================================================================== */}
       <QuickNotesSection
         notes={quickNotes}
         onRefresh={onRefresh}
         onNotify={onNotify}
       />
+
+      {/* ====================================================================
+          MODAL ARSIP & NAIK SEMESTER (SEMESTER 5 -> SEMESTER 6 DST.)
+         ==================================================================== */}
+      {semesterModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-rose-950/40 backdrop-blur-sm p-4">
+          <div className="w-full max-w-lg rounded-3xl bg-white border border-pink-200 p-6 shadow-2xl space-y-5 max-h-[90vh] overflow-y-auto">
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="font-display text-xl font-bold text-rose-950">
+                  Arsip &amp; Naik Semester
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Materi &amp; Study Buddy semester sebelumnya tetap tersimpan aman di Arsip!
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSemesterModalOpen(false)}
+                className="p-1.5 rounded-xl text-slate-400 hover:bg-pink-50"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {semesters.length > 0 && (
+              <div className="space-y-2">
+                <p className="text-xs font-bold uppercase tracking-wider text-rose-800">
+                  Daftar Semester Kamu
+                </p>
+                <div className="space-y-1.5">
+                  {semesters.map((sem) => {
+                    const countMk = courses.filter((c) => c.semester_id === sem.id).length;
+                    return (
+                      <div
+                        key={sem.id}
+                        className={`flex items-center justify-between gap-2 rounded-2xl border px-3.5 py-2.5 text-sm ${
+                          sem.is_active
+                            ? "bg-pink-50/90 border-pink-300"
+                            : "bg-slate-50/70 border-slate-200"
+                        }`}
+                      >
+                        <div>
+                          <span className="font-bold text-rose-950">{sem.name}</span>
+                          <span className="text-xs text-slate-500 ml-2">({countMk} MK)</span>
+                        </div>
+                        {sem.is_active ? (
+                          <span className="text-xs font-bold px-2.5 py-1 rounded-full bg-pink-500 text-white">
+                            Aktif Sekarang
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={switchingSemester}
+                            onClick={() => void handleSwitchActiveSemester(sem.id)}
+                            className="text-xs font-bold px-3 py-1.5 rounded-xl bg-white border border-pink-200 text-pink-700 hover:bg-pink-50 transition"
+                          >
+                            Aktifkan
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            <form
+              onSubmit={handleCreateNextSemester}
+              className="rounded-2xl border border-pink-200 bg-pink-50/50 p-4 space-y-3"
+            >
+              <p className="text-xs font-bold uppercase tracking-wider text-pink-700">
+                ✨ Mulai Semester Baru (Arsipkan {activeSemester?.name ?? "Semester Lama"})
+              </p>
+              <p className="text-xs text-rose-900/80 leading-relaxed">
+                Jadwal kuliah di Tab 1 &amp; pengingat kelas Telegram akan otomatis bersih untuk semester baru, sementara seluruh materi &amp; file PPT <strong>{activeSemester?.name ?? "semester sebelumnya"}</strong> tetap bisa dibuka kapan saja di <strong>Tab Materi</strong> &amp; <strong>Study Buddy</strong>!
+              </p>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <div>
+                  <label className="block text-[11px] font-semibold text-rose-900 mb-1">
+                    Semester ke-
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={14}
+                    value={newSemesterNum}
+                    onChange={(e) => {
+                      const val = Number(e.target.value) || 6;
+                      setNewSemesterNum(val);
+                      setNewSemesterName(`Semester ${val}`);
+                    }}
+                    className="w-full rounded-xl border border-pink-200 bg-white px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-pink-400"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="block text-[11px] font-semibold text-rose-900 mb-1">
+                    Nama Label Semester
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={newSemesterName}
+                    onChange={(e) => setNewSemesterName(e.target.value)}
+                    placeholder="Contoh: Semester 6"
+                    className="w-full rounded-xl border border-pink-200 bg-white px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-pink-400"
+                  />
+                </div>
+              </div>
+              <div className="flex justify-end pt-1">
+                <button
+                  type="submit"
+                  disabled={switchingSemester}
+                  className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-pink-500 to-rose-500 hover:from-pink-600 hover:to-rose-600 text-white font-semibold text-sm px-4 py-2 shadow-sm transition disabled:opacity-60"
+                >
+                  <Archive className="w-4 h-4" />
+                  Arsipkan &amp; Mulai {newSemesterName || "Semester Baru"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
 
       {/* ====================================================================
           MODAL TAMBAH / EDIT MATA KULIAH

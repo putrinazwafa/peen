@@ -21,8 +21,44 @@ export const DAYS_OF_WEEK: DayOfWeek[] = [
 
 export type PriorityLevel = "low" | "medium" | "high" | "urgent";
 
+export interface Semester {
+  id: string;
+  name: string;
+  semester_number: number;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ProjectMilestone {
+  id: string;
+  title: string;
+  done: boolean;
+}
+
+export interface ProjectRevision {
+  id: string;
+  date: string;
+  note: string;
+  done: boolean;
+}
+
+export interface ProjectItem {
+  id: string;
+  title: string;
+  category: string;
+  supervisor: string;
+  target_date: string | null;
+  milestones: ProjectMilestone[];
+  revisions: ProjectRevision[];
+  is_archived: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface Course {
   id: string;
+  semester_id?: string | null;
   code: string;
   name: string;
   day_of_week: DayOfWeek;
@@ -143,6 +179,7 @@ export interface QuickNote {
 export interface StudySession {
   id: string;
   course_id: string | null;
+  semester_id?: string | null;
   title: string;
   source_type: "text" | "image" | "ppt" | "pdf" | "manual";
   raw_excerpt: string;
@@ -163,5 +200,7 @@ export interface DashboardPayload {
   studySessions: StudySession[];
   quickNotes: QuickNote[];
   moodCheckins?: MoodCheckin[];
+  semesters?: Semester[];
+  projects?: ProjectItem[];
   configured: boolean;
 }

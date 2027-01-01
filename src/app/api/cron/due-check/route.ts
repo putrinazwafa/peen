@@ -173,8 +173,16 @@ async function handleDueCheck(request: Request) {
       }
     }
 
-    // 3. Pengingat Jadwal Kuliah real-time (H-15 menit sebelum kelas mulai, WIB)
+    // 3. Pengingat Jadwal Kuliah real-time (H-15 menit sebelum kelas mulai, khusus semester aktif)
     const wib = getWibClock(now);
+    const { data: activeSem } = await supabase
+      .from("semesters")
+      .select("id")
+      .eq("is_active", true)
+      .order("created_at", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+
     const { data: todayCoursesData, error: courseErr } = await supabase
       .from("courses")
       .select("*")
@@ -183,7 +191,9 @@ async function handleDueCheck(request: Request) {
     if (courseErr) throw courseErr;
 
     let sentClasses = 0;
-    const todayCourses = (todayCoursesData ?? []) as CourseAlertRow[];
+    const todayCourses = ((todayCoursesData ?? []) as CourseAlertRow[]).filter(
+      (c) => !activeSem?.id || !c.semester_id || c.semester_id === activeSem.id
+    );
     for (const course of todayCourses) {
       if (course.last_reminded_date === wib.dateKey) continue;
       const startMin = parseTimeToMinutes(course.start_time || "");
