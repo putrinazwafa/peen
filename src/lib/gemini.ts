@@ -401,6 +401,27 @@ export async function generateFreshQuizSet(input: {
   return fresh;
 }
 
+function cleanNaturalTutorText(raw: string): string {
+  return raw
+    .replace(/\r\n/g, "\n")
+    // Hapus heading markdown (#, ##, ###)
+    .replace(/^\s*#{1,6}\s+/gm, "")
+    // Hapus simbol blockquote (>) di awal baris
+    .replace(/^\s*>\s?/gm, "")
+    // Ubah bullet markdown (* atau -) di awal baris menjadi bullet rapi (•)
+    .replace(/^\s*[\*\-]\s+/gm, "• ")
+    // Hapus bold/italic/code markdown (**text**, __text__, *text*, `text`)
+    .replace(/\*\*([\s\S]*?)\*\*/g, "$1")
+    .replace(/__([\s\S]*?)__/g, "$1")
+    .replace(/\*([^\*\n]+)\*/g, "$1")
+    .replace(/`([^`]+)`/g, "$1")
+    // Bersihkan sisa bintang nyasar
+    .replace(/\*\*/g, "")
+    // Rapikan baris kosong berlebihan
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
 export async function askStudyTutor(input: {
   title: string;
   summary: string[];
@@ -430,7 +451,8 @@ export async function askStudyTutor(input: {
   const contextBlock = [
     "Kamu adalah Tutor Pribadi AI yang ramah, sabar, dan cerdas untuk mahasiswa Indonesia.",
     `Saat ini mahasiswa sedang mempelajari materi berjudul: "${input.title}".`,
-    "Jawab pertanyaan mahasiswa berdasarkan materi di bawah ini dengan bahasa Indonesia yang hangat, mudah dipahami, terstruktur (boleh pakai poin/analogi/contoh soal singkat bila membantu), dan tidak terlalu bertele-tele.",
+    "Jawab pertanyaan mahasiswa berdasarkan materi di bawah ini dengan bahasa Indonesia yang hangat, natural, mudah dipahami, dan tidak terlalu bertele-tele.",
+    "ATURAN FORMAT WAJIB: Tulis dalam teks polos yang bersih dan natural seperti tutor manusia mengobrol. DILARANG memakai simbol markdown apa pun seperti **, *, ###, ##, #, >, _, atau backtick (`). Gunakan penomoran biasa (1., 2., 3.) atau titik bullet (•) dan paragraf rapi saja.",
     "Jika materi berbahasa Inggris (seperti TOEFL / Grammar), berikan contoh kalimat Inggris yang tepat lalu jelaskan aturan grammarnya dalam Bahasa Indonesia.",
     "",
     "=== RINGKASAN MATERI ===",
@@ -485,7 +507,7 @@ export async function askStudyTutor(input: {
         },
       });
       if (response.text) {
-        return response.text.trim();
+        return cleanNaturalTutorText(response.text);
       }
     } catch (err) {
       lastError = err;
