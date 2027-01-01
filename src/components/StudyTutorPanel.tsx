@@ -217,6 +217,8 @@ export default function StudyTutorPanel({
       };
       setMessages((prev) => [...prev, aiMsg]);
     } catch (err) {
+      setMessages((prev) => prev.filter((m) => m.id !== userMsg.id));
+      setInput(question);
       onNotify(err instanceof Error ? err.message : "Gagal menghubungi Tutor AI.", "error");
     } finally {
       setSending(false);

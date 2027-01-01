@@ -102,7 +102,10 @@ function isFallbackGeminiError(msg: string): boolean {
     lower.includes("resource_exhausted") ||
     lower.includes("rate limit") ||
     lower.includes("500") ||
-    lower.includes("internal")
+    lower.includes("internal") ||
+    lower.includes("unterminated string") ||
+    lower.includes("unexpected end of json") ||
+    lower.includes("json")
   );
 }
 
@@ -566,12 +569,27 @@ export async function askStudyTutor(input: {
     )
   );
 
-  const contextBlock = [
+  const recentHistory = (input.history ?? [])
+    .filter((m) => m.text && m.text.trim())
+    .slice(-6);
+
+  const historyBlock =
+    recentHistory.length > 0
+      ? [
+          "",
+          "=== RIWAYAT OBROLAN SEBELUMNYA ===",
+          ...recentHistory.map(
+            (m) => `${m.role === "assistant" ? "Tutor" : "Peen"}: ${m.text.slice(0, 600)}`
+          ),
+        ].join("\n")
+      : "";
+
+  const singlePrompt = [
     "Kamu adalah Tutor Pribadi AI yang ramah, sabar, dan cerdas untuk mahasiswa Indonesia bernama Peen.",
-    `Saat ini mahasiswa sedang mempelajari materi berjudul: "${input.title}".`,
-    "Jawab pertanyaan mahasiswa berdasarkan materi di bawah ini dalam format JSON sesuai schema:",
-    "1. answer: Tulis dalam teks polos yang bersih dan natural seperti tutor manusia mengobrol. DILARANG memakai simbol markdown apa pun seperti **, *, ###, ##, #, >, _, atau backtick (`). Gunakan penomoran biasa (1., 2., 3.) atau titik bullet (•) dan paragraf rapi saja.",
-    "2. visualType + data visual: SANGAT DIANJURKAN menyertakan visual yang membantu pemahaman (bukan 'none') terutama ketika menjelaskan proses/alur/arsitektur ('flowchart'), perbandingan/aturan grammar salah vs benar ('table'), atau perbandingan angka/kecepatan/latensi ('barchart'), atau saat mahasiswa meminta grafik/diagram/visual!",
+    `Saat ini Peen sedang mempelajari materi berjudul: "${input.title}".`,
+    "Jawab pertanyaan Peen berdasarkan materi di bawah ini dalam format JSON sesuai schema:",
+    "1. answer: Tulis dalam teks polos yang bersih, padat, dan natural (maksimal 180-260 kata, JANGAN mengulang-ulang kalimat). DILARANG memakai simbol markdown apa pun seperti **, *, ###, ##, #, >, _, atau backtick (`). Gunakan penomoran biasa (1., 2., 3.) atau titik bullet (•) dan paragraf singkat saja.",
+    "2. visualType + data visual: Sertakan visual ringkas yang membantu pemahaman ('flowchart' maksimal 5 langkah, 'table' maksimal 5 baris, atau 'barchart' maksimal 5 item) terutama saat menjelaskan alur, perbandingan, aturan grammar salah vs benar, atau saat diminta diagram/tabel/grafik. Gunakan 'none' jika pertanyaan sangat singkat/umum.",
     "Jika materi berbahasa Inggris (seperti TOEFL / Grammar), contoh tabel yang bagus adalah kolom ['Aturan / Pola', 'Contoh Salah', 'Perbaikan Benar'].",
     "",
     "=== RINGKASAN MATERI ===",
@@ -580,42 +598,23 @@ export async function askStudyTutor(input: {
       ? [
           "",
           "=== KONSEP FLASHCARD ===",
-          ...input.flashcards.slice(0, 12).map((f, i) => `${i + 1}. ${f.front} -> ${f.back}`),
+          ...input.flashcards.slice(0, 10).map((f, i) => `${i + 1}. ${f.front} -> ${f.back}`),
         ].join("\n")
       : "",
     input.rawExcerpt
-      ? `\n=== ISI MATERI ASLI ===\n${input.rawExcerpt.slice(0, 8000)}`
+      ? `\n=== ISI MATERI ASLI ===\n${input.rawExcerpt.slice(0, 6000)}`
       : "",
+    historyBlock,
+    "",
+    `=== PERTANYAAN PEEN SEKARANG ===`,
+    input.question,
   ]
     .filter(Boolean)
     .join("\n");
 
   const contents: Array<{ role: "user" | "model"; parts: Array<{ text: string }> }> = [
-    { role: "user", parts: [{ text: contextBlock }] },
-    {
-      role: "model",
-      parts: [
-        {
-          text: JSON.stringify({
-            answer: `Halo Peen! Saya sudah mempelajari materi "${input.title}". Silakan tanya bagian mana yang mau dibahas atau dibuatkan visualnya.`,
-            visualType: "none",
-          }),
-        },
-      ],
-    },
+    { role: "user", parts: [{ text: singlePrompt }] },
   ];
-
-  for (const msg of (input.history ?? []).slice(-8)) {
-    contents.push({
-      role: msg.role === "assistant" ? "model" : "user",
-      parts: [{ text: msg.text }],
-    });
-  }
-
-  contents.push({
-    role: "user",
-    parts: [{ text: input.question }],
-  });
 
   let lastError: unknown = null;
   for (const model of candidateModels) {
@@ -626,12 +625,17 @@ export async function askStudyTutor(input: {
         config: {
           responseMimeType: "application/json",
           responseSchema: TUTOR_RESPONSE_SCHEMA,
-          temperature: 0.55,
-          maxOutputTokens: 2048,
+          temperature: 0.45,
+          maxOutputTokens: 4096,
         },
       });
       if (response.text) {
-        const parsed = JSON.parse(response.text) as {
+        const cleanedJsonText = response.text
+          .trim()
+          .replace(/^```(?:json)?\s*/i, "")
+          .replace(/\s*```$/i, "");
+
+        const parsed = JSON.parse(cleanedJsonText) as {
           answer?: string;
           visualType?: string;
           visualTitle?: string;
