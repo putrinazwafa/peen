@@ -1,5 +1,8 @@
 import { NextResponse } from "next/server";
+import { formatDeadlineWIB, getDeadlineUrgency, PRIORITY_LABELS } from "@/lib/date";
 import { getSupabaseAdmin } from "@/lib/supabase";
+import { escapeTelegramHtml, sendTelegramMessage } from "@/lib/telegram";
+import type { PriorityLevel, Todo } from "@/types";
 
 const VALID_PRIORITIES = new Set(["low", "medium", "high", "urgent"]);
 
@@ -70,6 +73,52 @@ export async function POST(request: Request) {
       .single();
 
     if (error) throw error;
+
+    // Kirim konfirmasi instan ke Telegram agar Peen langsung tahu agenda sudah masuk pengingat!
+    const chatId = process.env.TELEGRAM_CHAT_ID?.trim();
+    if (chatId && process.env.TELEGRAM_BOT_TOKEN && data) {
+      try {
+        const created = data as Todo;
+        const isPersonal = !created.course?.name;
+        const cat = created.course?.name || created.custom_label || "Pribadi / Lainnya";
+        const icon = isPersonal ? "✨" : "📘";
+        const urgency = getDeadlineUrgency(
+          created.due_at,
+          new Date(),
+          undefined,
+          created.priority as PriorityLevel
+        );
+        await sendTelegramMessage(
+          chatId,
+          [
+            "📌 <b>Halo Peen! Pengingat Baru Tercatat dari Web</b>",
+            "",
+            `📝 <b>${escapeTelegramHtml(created.title)}</b>`,
+            `${icon} ${escapeTelegramHtml(cat)} | Prioritas: <b>${escapeTelegramHtml(
+              PRIORITY_LABELS[created.priority]
+            )}</b>`,
+            `⏰ <b>${escapeTelegramHtml(formatDeadlineWIB(created.due_at))}</b> (${escapeTelegramHtml(
+              urgency.badge
+            )})`,
+            "",
+            "<i>Bot akan otomatis mengingatkanmu 15 menit sebelum waktunya, tepat jam deadline, serta tiap pukul 08.00 &amp; 12.00 WIB!</i>",
+          ].join("\n"),
+          {
+            inline_keyboard: [
+              [
+                {
+                  text: `✅ Selesai: ${created.title.slice(0, 34)}`,
+                  callback_data: `todo_done:${created.id}`,
+                },
+              ],
+            ],
+          }
+        );
+      } catch {
+        // Jangan gagalkan penyimpanan web jika Telegram sedang lambat
+      }
+    }
+
     return NextResponse.json({ data }, { status: 201 });
   } catch (error) {
     const message = error instanceof Error ? error.message : "Gagal menambahkan tugas.";

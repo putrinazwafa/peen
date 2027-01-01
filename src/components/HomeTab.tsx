@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
   CalendarClock,
@@ -18,6 +18,7 @@ import {
   User,
   X,
 } from "lucide-react";
+import QuickNotesSection from "@/components/QuickNotesSection";
 import {
   formatDeadlineWIB,
   getDeadlineUrgency,
@@ -26,13 +27,95 @@ import {
   sortDeadlines,
   toDateTimeLocalValue,
 } from "@/lib/date";
-import { DAYS_OF_WEEK, type Course, type DayOfWeek, type PriorityLevel, type Todo } from "@/types";
+import {
+  DAYS_OF_WEEK,
+  type Course,
+  type DayOfWeek,
+  type PriorityLevel,
+  type QuickNote,
+  type Todo,
+} from "@/types";
 
 interface HomeTabProps {
   courses: Course[];
   todos: Todo[];
+  quickNotes: QuickNote[];
   onRefresh: () => Promise<void>;
   onNotify: (message: string, type?: "success" | "error") => void;
+}
+
+type MoodId = "semangat" | "santai" | "capek" | "kopi";
+
+const MOOD_OPTIONS: Array<{
+  id: MoodId;
+  emoji: string;
+  label: string;
+  affirmation: string;
+}> = [
+  {
+    id: "semangat",
+    emoji: "✨",
+    label: "Semangat",
+    affirmation: "Energi bagus banget hari ini! Gas cicil 1 tugas prioritas dulu ya, Peen!",
+  },
+  {
+    id: "santai",
+    emoji: "🌷",
+    label: "Santai",
+    affirmation: "Nikmati ritmenya pelan-pelan—review 5 flashcard ringan juga sudah progres keren!",
+  },
+  {
+    id: "capek",
+    emoji: "🧸",
+    label: "Lagi Capek",
+    affirmation: "Istirahat dulu nggak apa-apa kok, Peen. Kerjakan yang paling penting saja hari ini ya.",
+  },
+  {
+    id: "kopi",
+    emoji: "☕",
+    label: "Butuh Kopi",
+    affirmation: "Minum air/kopi dulu biar segar, habis itu fokus pelan-pelan satu per satu!",
+  },
+];
+
+function getTodayWibInfo(): { greeting: string; dayName: DayOfWeek; dateLabel: string; dateKey: string } {
+  const now = new Date();
+  const hourStr = new Intl.DateTimeFormat("en-GB", {
+    hour: "2-digit",
+    hour12: false,
+    timeZone: "Asia/Jakarta",
+  }).format(now);
+  const hour = Number(hourStr) || 9;
+  const greeting =
+    hour < 11
+      ? "Selamat Pagi, Peen 🌸"
+      : hour < 15
+      ? "Selamat Siang, Peen ☀️"
+      : hour < 18
+      ? "Selamat Sore, Peen 🌷"
+      : "Selamat Malam, Peen 🌙";
+
+  const weekdayRaw = new Intl.DateTimeFormat("id-ID", {
+    weekday: "long",
+    timeZone: "Asia/Jakarta",
+  }).format(now);
+  const normalizedDay = (DAYS_OF_WEEK.find(
+    (d) => d.toLowerCase() === weekdayRaw.toLowerCase()
+  ) ?? "Senin") as DayOfWeek;
+
+  const dateLabel = new Intl.DateTimeFormat("id-ID", {
+    weekday: "long",
+    day: "numeric",
+    month: "long",
+    year: "numeric",
+    timeZone: "Asia/Jakarta",
+  }).format(now);
+
+  const dateKey = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Jakarta",
+  }).format(now);
+
+  return { greeting, dayName: normalizedDay, dateLabel, dateKey };
 }
 
 const PRIORITY_STYLES: Record<PriorityLevel, string> = {
@@ -74,6 +157,7 @@ function getTodoCategoryLabel(todo: Todo): { label: string; isPersonal: boolean 
 export default function HomeTab({
   courses,
   todos,
+  quickNotes,
   onRefresh,
   onNotify,
 }: HomeTabProps) {
@@ -86,6 +170,31 @@ export default function HomeTab({
       ),
     [sortedDeadlines]
   );
+
+  // Sapaan harian + Rangkuman Hari Ini + Mood Check-in (persisted per tanggal)
+  const todayInfo = useMemo(() => getTodayWibInfo(), []);
+  const todayCourses = useMemo(
+    () => sortedCourses.filter((c) => c.day_of_week === todayInfo.dayName),
+    [sortedCourses, todayInfo.dayName]
+  );
+  const [selectedMood, setSelectedMood] = useState<MoodId | null>(null);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const saved = window.localStorage.getItem(`peen-os-mood-${todayInfo.dateKey}`) as MoodId | null;
+    if (saved && MOOD_OPTIONS.some((m) => m.id === saved)) {
+      setSelectedMood(saved);
+    }
+  }, [todayInfo.dateKey]);
+
+  function handleSelectMood(moodId: MoodId) {
+    setSelectedMood(moodId);
+    if (typeof window !== "undefined") {
+      window.localStorage.setItem(`peen-os-mood-${todayInfo.dateKey}`, moodId);
+    }
+  }
+
+  const activeMoodObj = MOOD_OPTIONS.find((m) => m.id === selectedMood) ?? null;
 
   // Course modal state
   const [courseModalOpen, setCourseModalOpen] = useState(false);
@@ -337,6 +446,70 @@ export default function HomeTab({
 
   return (
     <div className="space-y-8">
+      {/* ====================================================================
+          SAPAAN PERSONAL + RANGKUMAN HARI INI + MOOD CHECK-IN
+         ==================================================================== */}
+      <section className="rounded-3xl border border-pink-200/80 bg-white/90 backdrop-blur-md p-5 sm:p-6 shadow-pink-soft">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div className="space-y-1.5">
+            <p className="text-xs font-bold uppercase tracking-wider text-pink-600">
+              {todayInfo.dateLabel}
+            </p>
+            <h2 className="font-display text-2xl sm:text-3xl font-bold text-rose-950">
+              {todayInfo.greeting}
+            </h2>
+            <p className="text-sm text-rose-900/80">
+              {todayCourses.length > 0 ? (
+                <>
+                  Hari ini ada <strong>{todayCourses.length} kelas</strong> (
+                  {todayCourses.map((c) => `${c.name} ${c.start_time}`).join(", ")})
+                </>
+              ) : (
+                <>Hari ini <strong>tidak ada jadwal kelas</strong></>
+              )}{" "}
+              •{" "}
+              {urgentTodayDeadlines.length > 0 ? (
+                <strong className="text-rose-600">
+                  {urgentTodayDeadlines.length} agenda prioritas hari ini
+                </strong>
+              ) : (
+                <span>tidak ada deadline mendesak hari ini</span>
+              )}
+              .
+            </p>
+          </div>
+
+          <div className="space-y-2 lg:text-right">
+            <p className="text-xs font-semibold text-rose-800/80">
+              Lagi gimana mood hari ini?
+            </p>
+            <div className="flex flex-wrap lg:justify-end gap-1.5">
+              {MOOD_OPTIONS.map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() => handleSelectMood(m.id)}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-2xl text-xs font-bold border transition ${
+                    selectedMood === m.id
+                      ? "bg-gradient-to-r from-pink-500 to-rose-500 text-white border-pink-500 shadow-sm scale-[1.02]"
+                      : "bg-pink-50/80 text-rose-800 border-pink-200 hover:bg-pink-100"
+                  }`}
+                >
+                  <span>{m.emoji}</span>
+                  <span>{m.label}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        {activeMoodObj && (
+          <div className="mt-4 rounded-2xl border border-pink-100 bg-gradient-to-r from-pink-50/90 via-rose-50/60 to-white px-4 py-2.5 text-xs sm:text-sm text-rose-900">
+            {activeMoodObj.emoji} {activeMoodObj.affirmation}
+          </div>
+        )}
+      </section>
+
       {/* ====================================================================
           BAGIAN 1: JADWAL KULIAH (DETAIL & CRUD + RESET SEMESTER)
          ==================================================================== */}
@@ -823,6 +996,15 @@ export default function HomeTab({
           </div>
         )}
       </section>
+
+      {/* ====================================================================
+          BAGIAN 4: CATATAN KILAT (STICKY NOTES PASTEL)
+         ==================================================================== */}
+      <QuickNotesSection
+        notes={quickNotes}
+        onRefresh={onRefresh}
+        onNotify={onNotify}
+      />
 
       {/* ====================================================================
           MODAL TAMBAH / EDIT MATA KULIAH

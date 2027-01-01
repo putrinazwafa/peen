@@ -34,7 +34,7 @@ export async function POST(
     }
 
     const session = data as StudySession;
-    const answer = await askStudyTutor({
+    const result = await askStudyTutor({
       title: session.title,
       summary: Array.isArray(session.summary) ? session.summary : [],
       flashcards: Array.isArray(session.flashcards)
@@ -45,7 +45,7 @@ export async function POST(
       question,
     });
 
-    return NextResponse.json({ answer });
+    return NextResponse.json({ answer: result.answer, visual: result.visual });
   } catch (error) {
     const message =
       error instanceof Error ? error.message : "Tutor AI gagal menjawab pertanyaan.";

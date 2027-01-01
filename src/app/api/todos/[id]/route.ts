@@ -36,6 +36,9 @@ export async function PATCH(
         return NextResponse.json({ error: "Tanggal deadline tidak valid." }, { status: 400 });
       }
       updates.due_at = parsed.toISOString();
+      // Reset flag pengingat agar jadwal yang diedit tetap diingatkan pada waktu barunya
+      updates.reminded_soon_at = null;
+      updates.reminded_due_at = null;
     }
     if (body.priority !== undefined) {
       const priority = String(body.priority).trim().toLowerCase();
@@ -48,6 +51,10 @@ export async function PATCH(
       const done = Boolean(body.is_completed);
       updates.is_completed = done;
       updates.completed_at = done ? new Date().toISOString() : null;
+      if (!done) {
+        updates.reminded_soon_at = null;
+        updates.reminded_due_at = null;
+      }
     }
 
     const supabase = getSupabaseAdmin();

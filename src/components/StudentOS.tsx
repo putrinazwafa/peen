@@ -7,11 +7,14 @@ import {
   Brain,
   CheckCircle2,
   Cloud,
+  Download,
   Flower2,
   Heart,
   Home,
   Loader2,
   RefreshCw,
+  Smartphone,
+  X,
 } from "lucide-react";
 import HomeTab from "@/components/HomeTab";
 import MaterialsTab from "@/components/MaterialsTab";
@@ -20,10 +23,16 @@ import type {
   Course,
   DashboardPayload,
   Material,
+  QuickNote,
   StudySession,
   TabId,
   Todo,
 } from "@/types";
+
+interface BeforeInstallPromptEvent extends Event {
+  prompt: () => Promise<void>;
+  userChoice: Promise<{ outcome: "accepted" | "dismissed" }>;
+}
 
 const TAB_THEME: Record<
   TabId,
@@ -38,11 +47,11 @@ const TAB_THEME: Record<
 > = {
   home: {
     bgClass: "theme-pink-floral",
-    headerClass: "border-pink-200/80 bg-white/80",
+    headerClass: "border-pink-200/80 bg-white/85",
     brandBadge: "bg-gradient-to-br from-pink-500 to-rose-500 text-white",
     brandText: "text-rose-950",
     activePill: "bg-gradient-to-r from-pink-500 to-rose-500 text-white shadow-sm",
-    subtitle: "Jadwal Kuliah, To-Do List & Prioritas Deadline",
+    subtitle: "Jadwal Kuliah, Pengingat & Catatan Kilat Peen",
   },
   materials: {
     bgClass: "theme-cream-hearts",
@@ -58,7 +67,7 @@ const TAB_THEME: Record<
     brandBadge: "bg-gradient-to-br from-sky-500 to-blue-500 text-white",
     brandText: "text-slate-900",
     activePill: "bg-gradient-to-r from-sky-500 to-blue-500 text-white shadow-sm",
-    subtitle: "Ringkasan Inti, Flashcard Interaktif & Mini Quiz AI",
+    subtitle: "Ringkasan, Flashcard 3D, Mini Quiz & Tutor AI",
   },
 };
 
@@ -68,6 +77,7 @@ export default function StudentOS() {
   const [todos, setTodos] = useState<Todo[]>([]);
   const [materials, setMaterials] = useState<Material[]>([]);
   const [studySessions, setStudySessions] = useState<StudySession[]>([]);
+  const [quickNotes, setQuickNotes] = useState<QuickNote[]>([]);
   const [configured, setConfigured] = useState<boolean>(true);
   const [loading, setLoading] = useState<boolean>(true);
   const [refreshing, setRefreshing] = useState<boolean>(false);
@@ -75,6 +85,11 @@ export default function StudentOS() {
   const [toast, setToast] = useState<{ message: string; type: "success" | "error" } | null>(
     null
   );
+
+  // PWA Install Prompt state
+  const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
+  const [isStandalone, setIsStandalone] = useState(false);
+  const [installGuideOpen, setInstallGuideOpen] = useState(false);
 
   const showToast = useCallback((message: string, type: "success" | "error" = "success") => {
     setToast({ message, type });
@@ -85,6 +100,34 @@ export default function StudentOS() {
     const timer = setTimeout(() => setToast(null), 3500);
     return () => clearTimeout(timer);
   }, [toast]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const standalone =
+      window.matchMedia("(display-mode: standalone)").matches ||
+      (window.navigator as Navigator & { standalone?: boolean }).standalone === true;
+    setIsStandalone(standalone);
+
+    const handleBeforeInstall = (e: Event) => {
+      e.preventDefault();
+      setDeferredPrompt(e as BeforeInstallPromptEvent);
+    };
+    window.addEventListener("beforeinstallprompt", handleBeforeInstall);
+    return () => window.removeEventListener("beforeinstallprompt", handleBeforeInstall);
+  }, []);
+
+  async function handleInstallClick() {
+    if (deferredPrompt) {
+      await deferredPrompt.prompt();
+      const choice = await deferredPrompt.userChoice;
+      if (choice.outcome === "accepted") {
+        showToast("Peen OS berhasil ditambahkan ke layar utama!");
+        setDeferredPrompt(null);
+      }
+      return;
+    }
+    setInstallGuideOpen(true);
+  }
 
   const loadDashboard = useCallback(async (silent = false) => {
     if (silent) setRefreshing(true);
@@ -103,6 +146,7 @@ export default function StudentOS() {
       setTodos(data.todos ?? []);
       setMaterials(data.materials ?? []);
       setStudySessions(data.studySessions ?? []);
+      setQuickNotes(data.quickNotes ?? []);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Gagal terhubung ke server.");
     } finally {
@@ -128,7 +172,7 @@ export default function StudentOS() {
       >
         <div className="max-w-6xl mx-auto px-4 sm:px-6 py-3.5">
           <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
-            {/* Brand */}
+            {/* Brand: Peen OS */}
             <div className="flex items-center justify-between gap-3">
               <div className="flex items-center gap-3">
                 <div
@@ -140,25 +184,38 @@ export default function StudentOS() {
                 </div>
                 <div>
                   <h1 className={`font-display text-lg sm:text-xl font-bold leading-tight ${theme.brandText}`}>
-                    Student OS
+                    Peen OS
                   </h1>
                   <p className="text-xs text-slate-500 hidden sm:block">{theme.subtitle}</p>
                 </div>
               </div>
 
-              {/* Mobile refresh button */}
-              <button
-                type="button"
-                onClick={() => loadDashboard(true)}
-                disabled={refreshing}
-                title="Sinkronkan data terbaru"
-                className="md:hidden p-2 rounded-xl border border-slate-200/80 bg-white/80 text-slate-600 hover:bg-white transition"
-              >
-                <RefreshCw className={`w-4 h-4 ${refreshing ? "animate-spin" : ""}`} />
-              </button>
+              {/* Mobile actions: Install PWA + Refresh */}
+              <div className="flex md:hidden items-center gap-1.5">
+                {!isStandalone && (
+                  <button
+                    type="button"
+                    onClick={() => void handleInstallClick()}
+                    title="Pasang Peen OS di Layar Utama HP"
+                    className="inline-flex items-center gap-1 px-2.5 py-2 rounded-xl border border-pink-200 bg-pink-50 text-pink-700 text-xs font-bold transition"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    App
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => loadDashboard(true)}
+                  disabled={refreshing}
+                  title="Sinkronkan data terbaru"
+                  className="p-2 rounded-xl border border-slate-200/80 bg-white/80 text-slate-600 hover:bg-white transition"
+                >
+                  <RefreshCw className={`w-4 h-4 ${refreshing ? "animate-spin" : ""}`} />
+                </button>
+              </div>
             </div>
 
-            {/* 3 Main Tabs */}
+            {/* 3 Main Tabs + Desktop Install & Refresh */}
             <div className="flex items-center gap-2">
               <nav
                 aria-label="Navigasi Utama"
@@ -233,7 +290,18 @@ export default function StudentOS() {
                 </button>
               </nav>
 
-              {/* Desktop refresh button */}
+              {!isStandalone && (
+                <button
+                  type="button"
+                  onClick={() => void handleInstallClick()}
+                  title="Pasang Peen OS sebagai Aplikasi di HP / Laptop"
+                  className="hidden md:inline-flex items-center gap-1.5 px-3 py-2.5 rounded-2xl border border-pink-200 bg-pink-50/90 hover:bg-pink-100 text-pink-700 text-xs font-bold transition shrink-0"
+                >
+                  <Smartphone className="w-4 h-4" />
+                  Install App
+                </button>
+              )}
+
               <button
                 type="button"
                 onClick={() => loadDashboard(true)}
@@ -252,24 +320,19 @@ export default function StudentOS() {
           MAIN CONTENT AREA
          ==================================================================== */}
       <main className="max-w-6xl mx-auto px-4 sm:px-6 py-6 sm:py-8 pb-16">
-        {/* Banner jika .env.local Supabase belum diisi */}
         {!configured && (
           <div className="mb-6 rounded-3xl border border-amber-300 bg-amber-50/95 p-5 text-amber-950 shadow-sm flex items-start gap-3">
             <AlertCircle className="w-5 h-5 text-amber-600 mt-0.5 shrink-0" />
             <div className="text-sm leading-relaxed">
               <p className="font-bold">Supabase belum dikonfigurasi</p>
               <p className="mt-0.5">
-                Salin file <code className="font-mono bg-white px-1.5 py-0.5 rounded">.env.example</code>{" "}
-                menjadi <code className="font-mono bg-white px-1.5 py-0.5 rounded">.env.local</code>,
-                isi kredensial Supabase, lalu jalankan{" "}
-                <code className="font-mono bg-white px-1.5 py-0.5 rounded">supabase/schema.sql</code>{" "}
-                di Supabase SQL Editor.
+                Lengkapi Environment Variables Supabase dan jalankan{" "}
+                <code className="font-mono bg-white px-1.5 py-0.5 rounded">supabase/schema.sql</code>.
               </p>
             </div>
           </div>
         )}
 
-        {/* Error banner */}
         {error && (
           <div className="mb-6 rounded-3xl border border-rose-300 bg-rose-50/95 p-4 text-rose-900 text-sm flex items-center justify-between gap-3">
             <div className="flex items-center gap-2.5">
@@ -289,9 +352,7 @@ export default function StudentOS() {
         {loading ? (
           <div className="rounded-3xl border border-white/80 bg-white/80 backdrop-blur-md p-16 text-center shadow-soft">
             <Loader2 className="w-8 h-8 animate-spin text-slate-400 mx-auto mb-3" />
-            <p className="text-sm font-semibold text-slate-600">
-              Memuat Student OS Dashboard...
-            </p>
+            <p className="text-sm font-semibold text-slate-600">Memuat Peen OS...</p>
           </div>
         ) : (
           <>
@@ -299,6 +360,7 @@ export default function StudentOS() {
               <HomeTab
                 courses={courses}
                 todos={todos}
+                quickNotes={quickNotes}
                 onRefresh={() => loadDashboard(true)}
                 onNotify={showToast}
               />
@@ -323,6 +385,66 @@ export default function StudentOS() {
           </>
         )}
       </main>
+
+      {/* ====================================================================
+          MODAL PANDUAN INSTALL PWA KE LAYAR UTAMA HP
+         ==================================================================== */}
+      {installGuideOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 backdrop-blur-sm p-4">
+          <div className="w-full max-w-md rounded-3xl bg-white border border-pink-200 p-6 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2.5">
+                <img
+                  src="/icon-192.png"
+                  alt="Peen OS"
+                  className="w-10 h-10 rounded-2xl shadow-sm border border-pink-100"
+                />
+                <div>
+                  <h3 className="font-display text-lg font-bold text-rose-950">
+                    Pasang Peen OS di HP
+                  </h3>
+                  <p className="text-xs text-slate-500">Buka layar penuh seperti aplikasi asli!</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setInstallGuideOpen(false)}
+                className="p-1.5 rounded-xl text-slate-400 hover:bg-pink-50"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="space-y-3 text-sm text-slate-700">
+              <div className="rounded-2xl bg-pink-50/70 border border-pink-100 p-3.5">
+                <p className="font-bold text-rose-950 mb-1">📱 Android (Chrome):</p>
+                <p className="text-xs leading-relaxed">
+                  Klik ikon <strong>titik tiga (⋮)</strong> di pojok kanan atas Chrome → pilih{" "}
+                  <strong>Tambahkan ke layar utama / Install app</strong> → klik <strong>Install</strong>.
+                </p>
+              </div>
+              <div className="rounded-2xl bg-sky-50/70 border border-sky-100 p-3.5">
+                <p className="font-bold text-slate-900 mb-1">🍎 iPhone (Safari):</p>
+                <p className="text-xs leading-relaxed">
+                  Klik ikon <strong>Share (kotak panah ke atas)</strong> di bagian bawah Safari →
+                  pilih <strong>Add to Home Screen / Tambah ke Layar Utama</strong> → klik{" "}
+                  <strong>Add</strong>.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() => setInstallGuideOpen(false)}
+                className="px-5 py-2 rounded-xl text-sm font-semibold text-white bg-pink-500 hover:bg-pink-600"
+              >
+                Oke, Mengerti!
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* ====================================================================
           TOAST NOTIFICATION

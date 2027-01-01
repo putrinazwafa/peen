@@ -158,6 +158,44 @@ CREATE TRIGGER set_telegram_sessions_updated_at
 ALTER TABLE public.telegram_sessions ENABLE ROW LEVEL SECURITY;
 
 -- ============================================================================
+-- 6C. Tabel quick_notes (Catatan Kilat / Sticky Notes di Tab 1)
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS public.quick_notes (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  title TEXT NOT NULL DEFAULT '',
+  content TEXT NOT NULL,
+  color TEXT NOT NULL DEFAULT 'pink' CHECK (color IN ('pink', 'cream', 'sky', 'lavender')),
+  is_pinned BOOLEAN NOT NULL DEFAULT FALSE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TRIGGER set_quick_notes_updated_at
+  BEFORE UPDATE ON public.quick_notes
+  FOR EACH ROW EXECUTE FUNCTION public.handle_updated_at();
+
+ALTER TABLE public.quick_notes ENABLE ROW LEVEL SECURITY;
+
+-- ============================================================================
+-- 6D. Kolom pengingat tepat waktu pada todos + app_settings (pg_cron + pg_net)
+-- ============================================================================
+ALTER TABLE public.todos
+  ADD COLUMN IF NOT EXISTS reminded_soon_at TIMESTAMPTZ,
+  ADD COLUMN IF NOT EXISTS reminded_due_at TIMESTAMPTZ;
+
+CREATE INDEX IF NOT EXISTS idx_todos_due_unreminded
+  ON public.todos (due_at)
+  WHERE is_completed = FALSE;
+
+CREATE TABLE IF NOT EXISTS public.app_settings (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+ALTER TABLE public.app_settings ENABLE ROW LEVEL SECURITY;
+
+-- ============================================================================
 -- 7. Fungsi RPC opsional untuk Reset Semester secara atomik
 --    Menghapus semua courses (otomatis cascade ke todos & materials)
 --    Note: study_sessions tetap dipertahankan (course_id -> NULL) kecuali

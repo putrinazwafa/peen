@@ -1,4 +1,4 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import { Plus_Jakarta_Sans, Quicksand } from "next/font/google";
 import "./globals.css";
 
@@ -14,10 +14,29 @@ const quicksand = Quicksand({
   variable: "--font-quicksand",
 });
 
+export const viewport: Viewport = {
+  themeColor: "#f472b6",
+  width: "device-width",
+  initialScale: 1,
+};
+
 export const metadata: Metadata = {
-  title: "Student OS • Dashboard Kuliah Pribadi",
+  title: "Peen OS • Dashboard Kuliah & Pribadi",
   description:
-    "Dashboard kuliah pribadi untuk jadwal MK, To-Do List & Deadline, Materi Perkuliahan, dan Study Buddy AI terintegrasi Telegram.",
+    "Dashboard pribadi Peen untuk jadwal MK, To-Do List & Pengingat Telegram, Materi Perkuliahan, Catatan Kilat, dan Study Buddy AI.",
+  applicationName: "Peen OS",
+  appleWebApp: {
+    capable: true,
+    title: "Peen OS",
+    statusBarStyle: "default",
+  },
+  icons: {
+    icon: [
+      { url: "/icon-192.png", sizes: "192x192", type: "image/png" },
+      { url: "/icon-512.png", sizes: "512x512", type: "image/png" },
+    ],
+    apple: [{ url: "/apple-touch-icon.png", sizes: "180x180", type: "image/png" }],
+  },
 };
 
 export default function RootLayout({

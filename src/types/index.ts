@@ -85,10 +85,42 @@ export interface QuizAttempt {
   created_at: string;
 }
 
+export type TutorVisual =
+  | {
+      type: "flowchart";
+      title: string;
+      steps: Array<{ label: string; detail?: string }>;
+    }
+  | {
+      type: "table";
+      title: string;
+      headers: string[];
+      rows: string[][];
+    }
+  | {
+      type: "barchart";
+      title: string;
+      unit?: string;
+      items: Array<{ label: string; value: number; note?: string }>;
+    };
+
 export interface TutorMessage {
   id: string;
   role: "user" | "assistant";
   text: string;
+  visual?: TutorVisual | null;
+}
+
+export type NoteColor = "pink" | "cream" | "sky" | "lavender";
+
+export interface QuickNote {
+  id: string;
+  title: string;
+  content: string;
+  color: NoteColor;
+  is_pinned: boolean;
+  created_at: string;
+  updated_at: string;
 }
 
 export interface StudySession {
@@ -111,5 +143,6 @@ export interface DashboardPayload {
   todos: Todo[];
   materials: Material[];
   studySessions: StudySession[];
+  quickNotes: QuickNote[];
   configured: boolean;
 }

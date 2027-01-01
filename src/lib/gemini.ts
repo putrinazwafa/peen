@@ -1,5 +1,5 @@
 import { GoogleGenAI, Type, type Schema } from "@google/genai";
-import type { FlashcardItem, QuizQuestion } from "@/types";
+import type { FlashcardItem, QuizQuestion, TutorVisual } from "@/types";
 
 export interface GeneratedStudyPack {
   title: string;
@@ -422,6 +422,69 @@ function cleanNaturalTutorText(raw: string): string {
     .trim();
 }
 
+const TUTOR_RESPONSE_SCHEMA: Schema = {
+  type: Type.OBJECT,
+  properties: {
+    answer: {
+      type: Type.STRING,
+      description:
+        "Jawaban tutor dalam teks polos Bahasa Indonesia yang ramah, natural, jelas, tanpa simbol markdown (**, *, ###, >, `).",
+    },
+    visualType: {
+      type: Type.STRING,
+      description:
+        "Pilih salah satu: 'none' (jika cukup teks), 'flowchart' (untuk alur/proses/arsitektur/langkah cek), 'table' (untuk perbandingan 2+ konsep/aturan), atau 'barchart' (untuk perbandingan angka/kecepatan/skala).",
+    },
+    visualTitle: {
+      type: Type.STRING,
+      description: "Judul singkat visual/grafik/tabel (kosongkan jika visualType = 'none').",
+    },
+    flowchartSteps: {
+      type: Type.ARRAY,
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          label: { type: Type.STRING },
+          detail: { type: Type.STRING },
+        },
+        required: ["label"],
+      },
+      description: "3-6 langkah berurutan untuk visualType = 'flowchart'.",
+    },
+    tableHeaders: {
+      type: Type.ARRAY,
+      items: { type: Type.STRING },
+      description: "2-4 judul kolom untuk visualType = 'table'.",
+    },
+    tableRows: {
+      type: Type.ARRAY,
+      items: {
+        type: Type.ARRAY,
+        items: { type: Type.STRING },
+      },
+      description: "2-6 baris isi tabel untuk visualType = 'table'.",
+    },
+    chartUnit: {
+      type: Type.STRING,
+      description: "Satuan angka opsional untuk barchart, misal 'Mbps', '%', 'ms', atau 'skor'.",
+    },
+    chartItems: {
+      type: Type.ARRAY,
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          label: { type: Type.STRING },
+          value: { type: Type.NUMBER },
+          note: { type: Type.STRING },
+        },
+        required: ["label", "value"],
+      },
+      description: "2-6 batang data numerik untuk visualType = 'barchart'.",
+    },
+  },
+  required: ["answer", "visualType"],
+};
+
 export async function askStudyTutor(input: {
   title: string;
   summary: string[];
@@ -429,7 +492,7 @@ export async function askStudyTutor(input: {
   rawExcerpt?: string;
   history?: Array<{ role: "user" | "assistant"; text: string }>;
   question: string;
-}): Promise<string> {
+}): Promise<{ answer: string; visual: TutorVisual | null }> {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) {
     throw new Error("GEMINI_API_KEY belum disetel di environment variables.");
@@ -449,11 +512,12 @@ export async function askStudyTutor(input: {
   );
 
   const contextBlock = [
-    "Kamu adalah Tutor Pribadi AI yang ramah, sabar, dan cerdas untuk mahasiswa Indonesia.",
+    "Kamu adalah Tutor Pribadi AI yang ramah, sabar, dan cerdas untuk mahasiswa Indonesia bernama Peen.",
     `Saat ini mahasiswa sedang mempelajari materi berjudul: "${input.title}".`,
-    "Jawab pertanyaan mahasiswa berdasarkan materi di bawah ini dengan bahasa Indonesia yang hangat, natural, mudah dipahami, dan tidak terlalu bertele-tele.",
-    "ATURAN FORMAT WAJIB: Tulis dalam teks polos yang bersih dan natural seperti tutor manusia mengobrol. DILARANG memakai simbol markdown apa pun seperti **, *, ###, ##, #, >, _, atau backtick (`). Gunakan penomoran biasa (1., 2., 3.) atau titik bullet (•) dan paragraf rapi saja.",
-    "Jika materi berbahasa Inggris (seperti TOEFL / Grammar), berikan contoh kalimat Inggris yang tepat lalu jelaskan aturan grammarnya dalam Bahasa Indonesia.",
+    "Jawab pertanyaan mahasiswa berdasarkan materi di bawah ini dalam format JSON sesuai schema:",
+    "1. answer: Tulis dalam teks polos yang bersih dan natural seperti tutor manusia mengobrol. DILARANG memakai simbol markdown apa pun seperti **, *, ###, ##, #, >, _, atau backtick (`). Gunakan penomoran biasa (1., 2., 3.) atau titik bullet (•) dan paragraf rapi saja.",
+    "2. visualType + data visual: SANGAT DIANJURKAN menyertakan visual yang membantu pemahaman (bukan 'none') terutama ketika menjelaskan proses/alur/arsitektur ('flowchart'), perbandingan/aturan grammar salah vs benar ('table'), atau perbandingan angka/kecepatan/latensi ('barchart'), atau saat mahasiswa meminta grafik/diagram/visual!",
+    "Jika materi berbahasa Inggris (seperti TOEFL / Grammar), contoh tabel yang bagus adalah kolom ['Aturan / Pola', 'Contoh Salah', 'Perbaikan Benar'].",
     "",
     "=== RINGKASAN MATERI ===",
     ...input.summary.map((s, i) => `${i + 1}. ${s}`),
@@ -477,7 +541,10 @@ export async function askStudyTutor(input: {
       role: "model",
       parts: [
         {
-          text: `Siap! Saya sudah mempelajari materi "${input.title}". Silakan tanyakan bagian mana yang ingin dibahas lebih dalam.`,
+          text: JSON.stringify({
+            answer: `Halo Peen! Saya sudah mempelajari materi "${input.title}". Silakan tanya bagian mana yang mau dibahas atau dibuatkan visualnya.`,
+            visualType: "none",
+          }),
         },
       ],
     },
@@ -502,12 +569,82 @@ export async function askStudyTutor(input: {
         model,
         contents,
         config: {
-          temperature: 0.6,
-          maxOutputTokens: 1500,
+          responseMimeType: "application/json",
+          responseSchema: TUTOR_RESPONSE_SCHEMA,
+          temperature: 0.55,
+          maxOutputTokens: 2048,
         },
       });
       if (response.text) {
-        return cleanNaturalTutorText(response.text);
+        const parsed = JSON.parse(response.text) as {
+          answer?: string;
+          visualType?: string;
+          visualTitle?: string;
+          flowchartSteps?: Array<{ label?: string; detail?: string }>;
+          tableHeaders?: string[];
+          tableRows?: string[][];
+          chartUnit?: string;
+          chartItems?: Array<{ label?: string; value?: number; note?: string }>;
+        };
+
+        const cleanAnswer = cleanNaturalTutorText(parsed.answer || "");
+        let visual: TutorVisual | null = null;
+        const vType = (parsed.visualType || "none").toLowerCase();
+        const vTitle = cleanNaturalTutorText(parsed.visualTitle || "Ringkasan Visual");
+
+        if (
+          vType === "flowchart" &&
+          Array.isArray(parsed.flowchartSteps) &&
+          parsed.flowchartSteps.length >= 2
+        ) {
+          visual = {
+            type: "flowchart",
+            title: vTitle,
+            steps: parsed.flowchartSteps
+              .filter((s) => s && s.label)
+              .slice(0, 7)
+              .map((s) => ({
+                label: cleanNaturalTutorText(String(s.label)),
+                detail: s.detail ? cleanNaturalTutorText(String(s.detail)) : undefined,
+              })),
+          };
+        } else if (
+          vType === "table" &&
+          Array.isArray(parsed.tableHeaders) &&
+          parsed.tableHeaders.length >= 2 &&
+          Array.isArray(parsed.tableRows) &&
+          parsed.tableRows.length >= 1
+        ) {
+          visual = {
+            type: "table",
+            title: vTitle,
+            headers: parsed.tableHeaders.map((h) => cleanNaturalTutorText(String(h))),
+            rows: parsed.tableRows
+              .filter((r) => Array.isArray(r) && r.length > 0)
+              .slice(0, 8)
+              .map((r) => r.map((cell) => cleanNaturalTutorText(String(cell)))),
+          };
+        } else if (
+          vType === "barchart" &&
+          Array.isArray(parsed.chartItems) &&
+          parsed.chartItems.length >= 2
+        ) {
+          visual = {
+            type: "barchart",
+            title: vTitle,
+            unit: parsed.chartUnit ? cleanNaturalTutorText(String(parsed.chartUnit)) : undefined,
+            items: parsed.chartItems
+              .filter((it) => it && it.label && typeof it.value === "number")
+              .slice(0, 7)
+              .map((it) => ({
+                label: cleanNaturalTutorText(String(it.label)),
+                value: Number(it.value),
+                note: it.note ? cleanNaturalTutorText(String(it.note)) : undefined,
+              })),
+          };
+        }
+
+        return { answer: cleanAnswer, visual };
       }
     } catch (err) {
       lastError = err;
