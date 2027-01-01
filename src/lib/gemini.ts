@@ -485,45 +485,39 @@ const TUTOR_RESPONSE_SCHEMA: Schema = {
     answer: {
       type: Type.STRING,
       description:
-        "Jawaban tutor dalam teks polos Bahasa Indonesia yang ramah, natural, jelas, tanpa simbol markdown (**, *, ###, >, `).",
+        "Jawaban tutor singkat & jelas (120-220 kata) dalam teks polos Bahasa Indonesia yang natural, tanpa simbol markdown (**, *, ###, >, `).",
     },
     visualType: {
       type: Type.STRING,
+      enum: ["none", "flowchart", "table", "barchart"],
       description:
-        "Pilih salah satu: 'none' (jika cukup teks), 'flowchart' (untuk alur/proses/arsitektur/langkah cek), 'table' (untuk perbandingan 2+ konsep/aturan), atau 'barchart' (untuk perbandingan angka/kecepatan/skala).",
+        "Pilih 'flowchart' untuk alur/langkah, 'table' untuk perbandingan/aturan, 'barchart' untuk perbandingan angka, atau 'none' jika tidak perlu visual.",
     },
     visualTitle: {
       type: Type.STRING,
-      description: "Judul singkat visual/grafik/tabel (kosongkan jika visualType = 'none').",
+      description: "Judul singkat visual/diagram/tabel.",
     },
     flowchartSteps: {
       type: Type.ARRAY,
-      items: {
-        type: Type.OBJECT,
-        properties: {
-          label: { type: Type.STRING },
-          detail: { type: Type.STRING },
-        },
-        required: ["label"],
-      },
-      description: "3-6 langkah berurutan untuk visualType = 'flowchart'.",
+      items: { type: Type.STRING },
+      description:
+        "Khusus jika visualType='flowchart': 3-5 langkah dengan format 'Judul Langkah | Penjelasan singkat'. Kosongkan [] jika bukan flowchart.",
     },
     tableHeaders: {
       type: Type.ARRAY,
       items: { type: Type.STRING },
-      description: "2-4 judul kolom untuk visualType = 'table'.",
+      description:
+        "Khusus jika visualType='table': 2-3 judul kolom singkat. Kosongkan [] jika bukan table.",
     },
     tableRows: {
       type: Type.ARRAY,
-      items: {
-        type: Type.ARRAY,
-        items: { type: Type.STRING },
-      },
-      description: "2-6 baris isi tabel untuk visualType = 'table'.",
+      items: { type: Type.STRING },
+      description:
+        "Khusus jika visualType='table': 3-5 baris dengan pemisah ' | ' sesuai jumlah tableHeaders. Kosongkan [] jika bukan table.",
     },
     chartUnit: {
       type: Type.STRING,
-      description: "Satuan angka opsional untuk barchart, misal 'Mbps', '%', 'ms', atau 'skor'.",
+      description: "Satuan angka opsional untuk barchart, misal 'Mbps' atau '%'.",
     },
     chartItems: {
       type: Type.ARRAY,
@@ -536,10 +530,10 @@ const TUTOR_RESPONSE_SCHEMA: Schema = {
         },
         required: ["label", "value"],
       },
-      description: "2-6 batang data numerik untuk visualType = 'barchart'.",
+      description: "Khusus jika visualType='barchart': 3-5 item numerik. Kosongkan [] jika bukan barchart.",
     },
   },
-  required: ["answer", "visualType"],
+  required: ["answer", "visualType", "visualTitle"],
 };
 
 export async function askStudyTutor(input: {
@@ -588,9 +582,8 @@ export async function askStudyTutor(input: {
     "Kamu adalah Tutor Pribadi AI yang ramah, sabar, dan cerdas untuk mahasiswa Indonesia bernama Peen.",
     `Saat ini Peen sedang mempelajari materi berjudul: "${input.title}".`,
     "Jawab pertanyaan Peen berdasarkan materi di bawah ini dalam format JSON sesuai schema:",
-    "1. answer: Tulis dalam teks polos yang bersih, padat, dan natural (maksimal 180-260 kata, JANGAN mengulang-ulang kalimat). DILARANG memakai simbol markdown apa pun seperti **, *, ###, ##, #, >, _, atau backtick (`). Gunakan penomoran biasa (1., 2., 3.) atau titik bullet (•) dan paragraf singkat saja.",
-    "2. visualType + data visual: Sertakan visual ringkas yang membantu pemahaman ('flowchart' maksimal 5 langkah, 'table' maksimal 5 baris, atau 'barchart' maksimal 5 item) terutama saat menjelaskan alur, perbandingan, aturan grammar salah vs benar, atau saat diminta diagram/tabel/grafik. Gunakan 'none' jika pertanyaan sangat singkat/umum.",
-    "Jika materi berbahasa Inggris (seperti TOEFL / Grammar), contoh tabel yang bagus adalah kolom ['Aturan / Pola', 'Contoh Salah', 'Perbaikan Benar'].",
+    "1. answer: Tulis dalam teks polos yang bersih, padat, dan natural (120-200 kata saja, JANGAN bertele-tele). DILARANG memakai simbol markdown apa pun seperti **, *, ###, ##, #, >, _, atau backtick (`). Gunakan penomoran biasa (1., 2., 3.) atau titik bullet (•).",
+    "2. visualType + data visual: Jika menjelaskan perbandingan/aturan/jebakan ujian, pilih visualType='table' lalu WAJIB isi tableHeaders (2-3 kolom) dan tableRows (3-5 string dipisah ' | ', misal 'Subject-Verb | The box are heavy | The box is heavy'). Jika menjelaskan alur/langkah/arsitektur, pilih visualType='flowchart' lalu WAJIB isi flowchartSteps (3-5 string dipisah ' | ', misal 'Langkah 1: Cari Subjek | Tentukan apakah subjek tunggal atau jamak'). Jika perbandingan angka, pilih 'barchart' dan isi chartItems. Jangan menyebut 'lihat tabel/diagram di bawah' kecuali kamu benar-benar mengisi datanya!",
     "",
     "=== RINGKASAN MATERI ===",
     ...input.summary.map((s, i) => `${i + 1}. ${s}`),
@@ -619,16 +612,21 @@ export async function askStudyTutor(input: {
   let lastError: unknown = null;
   for (const model of candidateModels) {
     try {
-      const response = await ai.models.generateContent({
-        model,
-        contents,
-        config: {
-          responseMimeType: "application/json",
-          responseSchema: TUTOR_RESPONSE_SCHEMA,
-          temperature: 0.45,
-          maxOutputTokens: 4096,
-        },
-      });
+      const response = await Promise.race([
+        ai.models.generateContent({
+          model,
+          contents,
+          config: {
+            responseMimeType: "application/json",
+            responseSchema: TUTOR_RESPONSE_SCHEMA,
+            temperature: 0.4,
+            maxOutputTokens: 1536,
+          },
+        }),
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error("503 UNAVAILABLE: timeout")), 18000)
+        ),
+      ]);
       if (response.text) {
         const cleanedJsonText = response.text
           .trim()
@@ -639,9 +637,9 @@ export async function askStudyTutor(input: {
           answer?: string;
           visualType?: string;
           visualTitle?: string;
-          flowchartSteps?: Array<{ label?: string; detail?: string }>;
+          flowchartSteps?: string[];
           tableHeaders?: string[];
-          tableRows?: string[][];
+          tableRows?: string[];
           chartUnit?: string;
           chartItems?: Array<{ label?: string; value?: number; note?: string }>;
         };
@@ -656,17 +654,20 @@ export async function askStudyTutor(input: {
           Array.isArray(parsed.flowchartSteps) &&
           parsed.flowchartSteps.length >= 2
         ) {
-          visual = {
-            type: "flowchart",
-            title: vTitle,
-            steps: parsed.flowchartSteps
-              .filter((s) => s && s.label)
-              .slice(0, 7)
-              .map((s) => ({
-                label: cleanNaturalTutorText(String(s.label)),
-                detail: s.detail ? cleanNaturalTutorText(String(s.detail)) : undefined,
-              })),
-          };
+          const steps = parsed.flowchartSteps
+            .map((raw) => String(raw ?? "").trim())
+            .filter(Boolean)
+            .slice(0, 6)
+            .map((raw) => {
+              const parts = raw.split("|").map((p) => cleanNaturalTutorText(p));
+              return {
+                label: parts[0] || raw,
+                detail: parts.length > 1 ? parts.slice(1).join(" - ") : undefined,
+              };
+            });
+          if (steps.length >= 2) {
+            visual = { type: "flowchart", title: vTitle, steps };
+          }
         } else if (
           vType === "table" &&
           Array.isArray(parsed.tableHeaders) &&
@@ -674,15 +675,26 @@ export async function askStudyTutor(input: {
           Array.isArray(parsed.tableRows) &&
           parsed.tableRows.length >= 1
         ) {
-          visual = {
-            type: "table",
-            title: vTitle,
-            headers: parsed.tableHeaders.map((h) => cleanNaturalTutorText(String(h))),
-            rows: parsed.tableRows
-              .filter((r) => Array.isArray(r) && r.length > 0)
-              .slice(0, 8)
-              .map((r) => r.map((cell) => cleanNaturalTutorText(String(cell)))),
-          };
+          const headers = parsed.tableHeaders
+            .map((h) => cleanNaturalTutorText(String(h)))
+            .filter(Boolean)
+            .slice(0, 4);
+          const rows = parsed.tableRows
+            .map((raw) =>
+              String(raw ?? "")
+                .split("|")
+                .map((cell) => cleanNaturalTutorText(cell))
+            )
+            .filter((cells) => cells.some(Boolean))
+            .slice(0, 6)
+            .map((cells) => {
+              const padded = [...cells];
+              while (padded.length < headers.length) padded.push("-");
+              return padded.slice(0, headers.length);
+            });
+          if (headers.length >= 2 && rows.length >= 1) {
+            visual = { type: "table", title: vTitle, headers, rows };
+          }
         } else if (
           vType === "barchart" &&
           Array.isArray(parsed.chartItems) &&
@@ -694,7 +706,7 @@ export async function askStudyTutor(input: {
             unit: parsed.chartUnit ? cleanNaturalTutorText(String(parsed.chartUnit)) : undefined,
             items: parsed.chartItems
               .filter((it) => it && it.label && typeof it.value === "number")
-              .slice(0, 7)
+              .slice(0, 6)
               .map((it) => ({
                 label: cleanNaturalTutorText(String(it.label)),
                 value: Number(it.value),
