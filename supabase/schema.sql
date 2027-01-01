@@ -52,7 +52,8 @@ CREATE INDEX IF NOT EXISTS idx_courses_day_time
 -- ============================================================================
 CREATE TABLE IF NOT EXISTS public.todos (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  course_id UUID NOT NULL REFERENCES public.courses(id) ON DELETE CASCADE,
+  course_id UUID REFERENCES public.courses(id) ON DELETE CASCADE,
+  custom_label TEXT NOT NULL DEFAULT '',
   title TEXT NOT NULL,
   notes TEXT NOT NULL DEFAULT '',
   due_at TIMESTAMPTZ NOT NULL,
@@ -143,7 +144,7 @@ ALTER TABLE public.study_sessions ENABLE ROW LEVEL SECURITY;
 CREATE TABLE IF NOT EXISTS public.telegram_sessions (
   chat_id TEXT PRIMARY KEY,
   mode TEXT NOT NULL DEFAULT 'idle' CHECK (
-    mode IN ('idle', 'awaiting_material_input', 'awaiting_study_input', 'choosing_destination', 'choosing_course')
+    mode IN ('idle', 'awaiting_material_input', 'awaiting_study_input', 'awaiting_reminder_input', 'choosing_destination', 'choosing_course')
   ),
   selected_course_id UUID REFERENCES public.courses(id) ON DELETE SET NULL,
   pending_payload JSONB NOT NULL DEFAULT '{}'::jsonb,

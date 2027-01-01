@@ -12,7 +12,16 @@ export async function PATCH(
     const body = await request.json();
 
     const updates: Record<string, unknown> = {};
-    if (body.course_id !== undefined) updates.course_id = String(body.course_id).trim();
+    if (body.course_id !== undefined) {
+      const raw = String(body.course_id ?? "").trim();
+      updates.course_id = raw || null;
+      if (raw) {
+        updates.custom_label = "";
+      }
+    }
+    if (body.custom_label !== undefined) {
+      updates.custom_label = String(body.custom_label ?? "").trim();
+    }
     if (body.title !== undefined) {
       const title = String(body.title).trim();
       if (!title) {

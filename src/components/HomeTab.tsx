@@ -54,11 +54,22 @@ const EMPTY_COURSE_FORM = {
 
 const EMPTY_TODO_FORM = {
   course_id: "",
+  custom_label: "",
   title: "",
   notes: "",
   due_at: "",
   priority: "medium" as PriorityLevel,
 };
+
+function getTodoCategoryLabel(todo: Todo): { label: string; isPersonal: boolean } {
+  if (todo.course?.name) {
+    return { label: todo.course.name, isPersonal: false };
+  }
+  return {
+    label: todo.custom_label?.trim() || "Pribadi / Lainnya",
+    isPersonal: true,
+  };
+}
 
 export default function HomeTab({
   courses,
@@ -210,13 +221,9 @@ export default function HomeTab({
   // --------------------------------------------------------------------------
   async function handleCreateTodo(e: React.FormEvent) {
     e.preventDefault();
-    const selectedCourseId = todoForm.course_id || sortedCourses[0]?.id || "";
-    if (!selectedCourseId) {
-      onNotify("Tambahkan minimal 1 Mata Kuliah di Jadwal Kuliah terlebih dahulu.", "error");
-      return;
-    }
+    const selectedCourseId = todoForm.course_id || null;
     if (!todoForm.title.trim() || !todoForm.due_at) {
-      onNotify("Lengkapi Judul Tugas dan Tanggal/Jam Deadline.", "error");
+      onNotify("Lengkapi Judul Tugas/Pengingat dan Tanggal/Jam Deadline.", "error");
       return;
     }
 
@@ -226,8 +233,13 @@ export default function HomeTab({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          ...todoForm,
           course_id: selectedCourseId,
+          custom_label: selectedCourseId
+            ? ""
+            : todoForm.custom_label.trim() || "Pribadi / Lainnya",
+          title: todoForm.title,
+          notes: todoForm.notes,
+          priority: todoForm.priority,
           due_at: new Date(todoForm.due_at).toISOString(),
         }),
       });
@@ -235,14 +247,19 @@ export default function HomeTab({
       if (!res.ok) throw new Error(json.error || "Gagal menambah tugas.");
 
       setTodoForm({
-        course_id: selectedCourseId,
+        course_id: todoForm.course_id,
+        custom_label: "",
         title: "",
         notes: "",
         due_at: "",
         priority: "medium",
       });
       await onRefresh();
-      onNotify("Tugas ditambahkan & masuk ke Daftar Deadline!");
+      onNotify(
+        selectedCourseId
+          ? "Tugas MK ditambahkan & masuk ke Daftar Deadline!"
+          : "Pengingat Pribadi/Lainnya ditambahkan & akan diingatkan di Telegram!"
+      );
     } catch (err) {
       onNotify(err instanceof Error ? err.message : "Gagal menambah tugas.", "error");
     } finally {
@@ -269,7 +286,8 @@ export default function HomeTab({
   function openEditTodoModal(todo: Todo) {
     setEditingTodo(todo);
     setEditTodoForm({
-      course_id: todo.course_id,
+      course_id: todo.course_id || "",
+      custom_label: todo.custom_label || "",
       title: todo.title,
       notes: todo.notes || "",
       due_at: toDateTimeLocalValue(todo.due_at),
@@ -433,9 +451,11 @@ export default function HomeTab({
           <div>
             <div className="inline-flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-pink-600 bg-pink-50 border border-pink-200/70 px-3 py-1 rounded-full mb-2">
               <Sparkles className="w-3.5 h-3.5" />
-              Bagian 2 • Tugas Terhubung MK
+              Bagian 2 • Tugas Kuliah &amp; Pengingat Lainnya
             </div>
-            <h2 className="font-display text-2xl font-bold text-rose-950">To-Do List Kuliah</h2>
+            <h2 className="font-display text-2xl font-bold text-rose-950">
+              To-Do List &amp; Pengingat
+            </h2>
           </div>
 
           <div className="inline-flex rounded-2xl bg-pink-50/90 p-1 border border-pink-200/70 self-start">
@@ -470,35 +490,35 @@ export default function HomeTab({
           <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
             <div className="md:col-span-3">
               <label className="block text-xs font-semibold text-rose-900 mb-1">
-                Mata Kuliah *
+                Mata Kuliah / Kategori *
               </label>
               <select
-                value={todoForm.course_id || sortedCourses[0]?.id || ""}
+                value={todoForm.course_id}
                 onChange={(e) => setTodoForm((prev) => ({ ...prev, course_id: e.target.value }))}
-                disabled={sortedCourses.length === 0}
                 className="w-full rounded-xl border border-pink-200 bg-white px-3 py-2 text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-pink-400"
               >
-                {sortedCourses.length === 0 ? (
-                  <option value="">Tambah MK dulu di atas</option>
-                ) : (
-                  sortedCourses.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.code ? `[${c.code}] ` : ""}
-                      {c.name}
-                    </option>
-                  ))
-                )}
+                <option value="">✨ Pribadi / Lainnya (Non-MK)</option>
+                {sortedCourses.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    📘 {c.code ? `[${c.code}] ` : ""}
+                    {c.name}
+                  </option>
+                ))}
               </select>
             </div>
 
             <div className="md:col-span-4">
               <label className="block text-xs font-semibold text-rose-900 mb-1">
-                Judul Tugas *
+                Judul Tugas / Pengingat *
               </label>
               <input
                 type="text"
                 required
-                placeholder="Misal: Laporan Praktikum Modul 3"
+                placeholder={
+                  todoForm.course_id
+                    ? "Misal: Laporan Praktikum Modul 3"
+                    : "Misal: Bayar kos, Rapat organisasi, Janji dokter"
+                }
                 value={todoForm.title}
                 onChange={(e) => setTodoForm((prev) => ({ ...prev, title: e.target.value }))}
                 className="w-full rounded-xl border border-pink-200 bg-white px-3 py-2 text-sm text-slate-800 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-pink-400"
@@ -541,20 +561,31 @@ export default function HomeTab({
           </div>
 
           <div className="mt-3 flex flex-col sm:flex-row gap-3 items-stretch sm:items-center">
+            {!todoForm.course_id && (
+              <input
+                type="text"
+                placeholder="Label kategori (misal: Pribadi, Organisasi, Tagihan)..."
+                value={todoForm.custom_label}
+                onChange={(e) =>
+                  setTodoForm((prev) => ({ ...prev, custom_label: e.target.value }))
+                }
+                className="sm:w-64 rounded-xl border border-purple-200 bg-white px-3 py-2 text-sm text-slate-800 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-purple-300"
+              />
+            )}
             <input
               type="text"
-              placeholder="Catatan tambahan opsional (misal: submit PDF ke LMS, kelompok 2)..."
+              placeholder="Catatan tambahan opsional..."
               value={todoForm.notes}
               onChange={(e) => setTodoForm((prev) => ({ ...prev, notes: e.target.value }))}
               className="flex-1 rounded-xl border border-pink-200 bg-white px-3 py-2 text-sm text-slate-800 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-pink-400"
             />
             <button
               type="submit"
-              disabled={savingTodo || sortedCourses.length === 0}
+              disabled={savingTodo}
               className="inline-flex items-center justify-center gap-2 rounded-xl bg-pink-500 hover:bg-pink-600 disabled:opacity-50 text-white font-semibold text-sm px-5 py-2.5 transition"
             >
               <Plus className="w-4 h-4" />
-              {savingTodo ? "Menyimpan..." : "Tambah Tugas"}
+              {savingTodo ? "Menyimpan..." : "Tambah"}
             </button>
           </div>
 
@@ -599,9 +630,20 @@ export default function HomeTab({
 
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-xs font-bold px-2.5 py-0.5 rounded-full bg-pink-100 text-pink-700">
-                        {todo.course?.name || "MK"}
-                      </span>
+                      {(() => {
+                        const cat = getTodoCategoryLabel(todo);
+                        return (
+                          <span
+                            className={`text-xs font-bold px-2.5 py-0.5 rounded-full ${
+                              cat.isPersonal
+                                ? "bg-purple-100 text-purple-700"
+                                : "bg-pink-100 text-pink-700"
+                            }`}
+                          >
+                            {cat.isPersonal ? `✨ ${cat.label}` : cat.label}
+                          </span>
+                        );
+                      })()}
                       <span
                         className={`text-xs font-semibold px-2 py-0.5 rounded-full border ${
                           PRIORITY_STYLES[todo.priority]
@@ -728,9 +770,20 @@ export default function HomeTab({
                         <span className={`text-xs font-bold px-2.5 py-0.5 rounded-full ${badgeColor}`}>
                           {urgency.badge}
                         </span>
-                        <span className="text-xs font-semibold text-rose-700 bg-white/90 border border-pink-200 px-2.5 py-0.5 rounded-full">
-                          {todo.course?.name || "MK"}
-                        </span>
+                        {(() => {
+                          const cat = getTodoCategoryLabel(todo);
+                          return (
+                            <span
+                              className={`text-xs font-semibold px-2.5 py-0.5 rounded-full border ${
+                                cat.isPersonal
+                                  ? "text-purple-700 bg-purple-50/90 border-purple-200"
+                                  : "text-rose-700 bg-white/90 border-pink-200"
+                              }`}
+                            >
+                              {cat.isPersonal ? `✨ ${cat.label}` : cat.label}
+                            </span>
+                          );
+                        })()}
                         <span className="text-xs font-medium text-slate-500">
                           • {urgency.remainingText}
                         </span>
@@ -930,21 +983,39 @@ export default function HomeTab({
             <form onSubmit={handleUpdateTodo} className="space-y-4">
               <div>
                 <label className="block text-xs font-semibold text-rose-900 mb-1">
-                  Mata Kuliah *
+                  Mata Kuliah / Kategori *
                 </label>
                 <select
                   value={editTodoForm.course_id}
                   onChange={(e) => setEditTodoForm((p) => ({ ...p, course_id: e.target.value }))}
                   className="w-full rounded-xl border border-pink-200 bg-white px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-pink-400"
                 >
+                  <option value="">✨ Pribadi / Lainnya (Non-MK)</option>
                   {sortedCourses.map((c) => (
                     <option key={c.id} value={c.id}>
-                      {c.code ? `[${c.code}] ` : ""}
+                      📘 {c.code ? `[${c.code}] ` : ""}
                       {c.name}
                     </option>
                   ))}
                 </select>
               </div>
+
+              {!editTodoForm.course_id && (
+                <div>
+                  <label className="block text-xs font-semibold text-rose-900 mb-1">
+                    Label Kategori
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="Pribadi, Organisasi, Acara, Tagihan..."
+                    value={editTodoForm.custom_label}
+                    onChange={(e) =>
+                      setEditTodoForm((p) => ({ ...p, custom_label: e.target.value }))
+                    }
+                    className="w-full rounded-xl border border-purple-200 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-purple-300"
+                  />
+                </div>
+              )}
 
               <div>
                 <label className="block text-xs font-semibold text-rose-900 mb-1">

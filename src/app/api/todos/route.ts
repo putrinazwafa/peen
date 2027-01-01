@@ -26,15 +26,19 @@ export async function GET() {
 export async function POST(request: Request) {
   try {
     const body = await request.json();
-    const course_id = String(body.course_id ?? "").trim();
+    const rawCourseId = String(body.course_id ?? "").trim();
+    const course_id = rawCourseId || null;
+    const custom_label = course_id
+      ? ""
+      : String(body.custom_label ?? "").trim() || "Pribadi / Lainnya";
     const title = String(body.title ?? "").trim();
     const notes = String(body.notes ?? "").trim();
     const due_at = String(body.due_at ?? "").trim();
     const priority = String(body.priority ?? "medium").trim().toLowerCase();
 
-    if (!course_id || !title || !due_at) {
+    if (!title || !due_at) {
       return NextResponse.json(
-        { error: "Mata Kuliah, Judul Tugas, dan Tanggal/Jam Deadline wajib diisi." },
+        { error: "Judul Tugas/Pengingat dan Tanggal/Jam Deadline wajib diisi." },
         { status: 400 }
       );
     }
@@ -53,6 +57,7 @@ export async function POST(request: Request) {
       .from("todos")
       .insert({
         course_id,
+        custom_label,
         title,
         notes,
         due_at: parsedDate.toISOString(),

@@ -1,5 +1,11 @@
 import { NextResponse } from "next/server";
-import { formatDeadlineWIB, getDeadlineUrgency, sortCourses, sortDeadlines } from "@/lib/date";
+import {
+  formatDeadlineWIB,
+  getDeadlineUrgency,
+  parseIndonesianReminderDate,
+  sortCourses,
+  sortDeadlines,
+} from "@/lib/date";
 import { generateStudyPack } from "@/lib/gemini";
 import { detectFileKind, extractPptxText } from "@/lib/ppt";
 import { getSupabaseAdmin } from "@/lib/supabase";
@@ -9,6 +15,7 @@ import {
   BTN_JADWAL,
   BTN_MATERI,
   BTN_STUDY,
+  BTN_TAMBAH_PENGINGAT,
   BTN_TUGAS_SELESAI,
   downloadTelegramFile,
   editTelegramMessage,
@@ -88,6 +95,7 @@ interface TelegramSessionRow {
     | "idle"
     | "awaiting_material_input"
     | "awaiting_study_input"
+    | "awaiting_reminder_input"
     | "choosing_destination"
     | "choosing_course";
   selected_course_id: string | null;
@@ -176,8 +184,9 @@ function buildWelcomeMessage(): string {
     "",
     "• <b>📚 Simpan Materi</b> — Upload PPT/PDF, link Google Drive, atau catatan per MK (bisa langsung sekalian diolah ke Study Buddy!)",
     "• <b>🧠 Study Buddy AI</b> — Ubah PPTX/PDF/foto/teks jadi Ringkasan, Flashcard & 10 Soal Quiz",
-    "• <b>⏰ Cek Deadline</b> — Lihat daftar deadline terdekat",
-    "• <b>✅ Tugas Selesai</b> — Tandai tugas sudah dikerjakan langsung dari Telegram",
+    "• <b>⏰ Cek Deadline</b> — Lihat semua deadline MK & pengingat pribadi",
+    "• <b>✅ Tugas Selesai</b> — Tandai tugas/pengingat sudah selesai langsung dari Telegram",
+    "• <b>➕ Tambah Pengingat</b> — Tambah pengingat pribadi/acara/tagihan selain MK langsung dari chat!",
     "• <b>📅 Jadwal Kuliah</b> — Lihat jadwal kuliah semester ini",
     "",
     "<i>Tip: Langsung kirim file PPTX/PDF/foto ke chat ini → kamu bisa pilih <b>✨ Keduanya (Materi + Study Buddy)</b> biar nggak perlu kirim dua kali!</i>",
@@ -200,10 +209,8 @@ function buildCourseKeyboard(
 
 function buildTodoCompleteKeyboard(todos: Todo[]): InlineKeyboardMarkup {
   const rows: InlineKeyboardButton[][] = todos.slice(0, 10).map((todo) => {
-    const coursePrefix = todo.course?.code || todo.course?.name || "";
-    const label = coursePrefix
-      ? `${coursePrefix}: ${todo.title}`
-      : todo.title;
+    const prefix = todo.course?.code || todo.course?.name || todo.custom_label || "Pribadi";
+    const label = `${prefix}: ${todo.title}`;
     return [
       {
         text: `✅ ${truncateLabel(label, 42)}`,
@@ -610,9 +617,11 @@ async function sendDeadlineList(chatId: number, markMode = false): Promise<void>
 
   const lines = sorted.slice(0, 10).map((todo, idx) => {
     const urgency = getDeadlineUrgency(todo.due_at, new Date(), undefined, todo.priority);
-    const courseName = todo.course?.name || "Umum";
-    return `${idx + 1}. <b>${escapeTelegramHtml(todo.title)}</b>\n   📘 ${escapeTelegramHtml(
-      courseName
+    const isPersonal = !todo.course?.name;
+    const categoryLabel = todo.course?.name || todo.custom_label || "Pribadi / Lainnya";
+    const icon = isPersonal ? "✨" : "📘";
+    return `${idx + 1}. <b>${escapeTelegramHtml(todo.title)}</b>\n   ${icon} ${escapeTelegramHtml(
+      categoryLabel
     )} • <b>${escapeTelegramHtml(urgency.badge)}</b> (${escapeTelegramHtml(
       urgency.remainingText
     )})\n   ⏰ ${escapeTelegramHtml(formatDeadlineWIB(todo.due_at))}`;
@@ -1054,6 +1063,28 @@ export async function POST(request: Request) {
       return NextResponse.json({ ok: true });
     }
 
+    if (rawText === BTN_TAMBAH_PENGINGAT || /^\/ingatkan(?:@\w+)?\b/i.test(rawText)) {
+      await upsertSession(chatId, { mode: "awaiting_reminder_input" });
+      await sendTelegramMessage(
+        chatId,
+        [
+          "➕ <b>Tambah Pengingat Pribadi / Non-MK</b>",
+          "",
+          "Kirim dengan format:",
+          "<code>Judul Pengingat | Tanggal &amp; Jam | Kategori (opsional)</code>",
+          "",
+          "<b>Contoh:</b>",
+          "• <code>Bayar kos | besok 19:00 | Keuangan</code>",
+          "• <code>Rapat organisasi | 10 Jan 15:00 | Organisasi</code>",
+          "• <code>Janji dokter gigi | lusa 10:00</code>",
+          "",
+          "<i>Otomatis masuk ke Web Tab 1 &amp; dikirim pengingatnya jam 08.00 dan 12.00 WIB!</i>",
+        ].join("\n"),
+        { inline_keyboard: [[{ text: "❌ Batal", callback_data: "cancel" }]] }
+      );
+      return NextResponse.json({ ok: true });
+    }
+
     if (rawText === BTN_MATERI || rawText === "📚 Simpan Materi (Tab 2)") {
       const supabase = getSupabaseAdmin();
       const { data: coursesData, error } = await supabase.from("courses").select("*");
@@ -1196,6 +1227,59 @@ export async function POST(request: Request) {
     if (session?.mode === "awaiting_study_input") {
       await clearSession(chatId);
       await processStudyPayload(chatId, payload);
+      return NextResponse.json({ ok: true });
+    }
+
+    // Jika sedang menunggu input Pengingat Pribadi/Lainnya dari tombol "➕ Tambah Pengingat"
+    if (session?.mode === "awaiting_reminder_input") {
+      const textInput = (payload.text || payload.caption || "").trim();
+      const parts = textInput.split("|").map((p) => p.trim());
+      const title = parts[0] || "";
+      const dateStr = parts[1] || "";
+      const customLabel = parts[2] || "Pribadi / Lainnya";
+
+      const parsedDue = parseIndonesianReminderDate(dateStr);
+      if (!title || !parsedDue) {
+        await sendTelegramMessage(
+          chatId,
+          [
+            "⚠️ Format tanggalnya belum terbaca. Coba kirim seperti contoh ini ya:",
+            "• <code>Bayar listrik | besok 19:00</code>",
+            "• <code>Rapat BEM | 10 Jan 15:00 | Organisasi</code>",
+            "• <code>Checkup | 15/01 09:00 | Kesehatan</code>",
+          ].join("\n"),
+          { inline_keyboard: [[{ text: "❌ Batal", callback_data: "cancel" }]] }
+        );
+        return NextResponse.json({ ok: true });
+      }
+
+      await clearSession(chatId);
+      const supabase = getSupabaseAdmin();
+      const { error: insertErr } = await supabase.from("todos").insert({
+        course_id: null,
+        custom_label: customLabel,
+        title,
+        notes: "Ditambahkan via Telegram",
+        due_at: parsedDue.toISOString(),
+        priority: "medium",
+        is_completed: false,
+      });
+      if (insertErr) throw insertErr;
+
+      const urgency = getDeadlineUrgency(parsedDue.toISOString(), new Date(), undefined, "medium");
+      await sendTelegramMessage(
+        chatId,
+        [
+          "✅ <b>Pengingat berhasil ditambahkan!</b>",
+          "",
+          `✨ <b>Kategori:</b> ${escapeTelegramHtml(customLabel)}`,
+          `📝 <b>Agenda:</b> ${escapeTelegramHtml(title)}`,
+          `⏰ <b>Waktu:</b> ${escapeTelegramHtml(formatDeadlineWIB(parsedDue.toISOString()))} (${escapeTelegramHtml(urgency.badge)})`,
+          "",
+          "Sudah tersimpan di Web Tab 1 & otomatis diingatkan tiap jam 08.00 & 12.00 WIB! 🌸",
+        ].join("\n"),
+        MAIN_MENU_KEYBOARD
+      );
       return NextResponse.json({ ok: true });
     }
 

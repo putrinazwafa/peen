@@ -65,7 +65,7 @@ export async function GET(request: Request) {
         [
           headerTitle,
           "",
-          "🎉 Semua tugas saat ini sudah beres! Tidak ada deadline yang tertunda.",
+          "🎉 Semua tugas & pengingat saat ini sudah beres! Tidak ada agenda yang tertunda.",
           "Manfaatkan waktu luangmu untuk review Flashcard di Study Buddy ya! ✨",
         ].join("\n")
       );
@@ -77,12 +77,14 @@ export async function GET(request: Request) {
 
     for (const todo of pendingTodos) {
       const urgency = getDeadlineUrgency(todo.due_at, now, undefined, todo.priority);
-      const courseName = todo.course?.name || "Umum";
+      const isPersonal = !todo.course?.name;
+      const categoryLabel = todo.course?.name || todo.custom_label || "Pribadi / Lainnya";
+      const categoryIcon = isPersonal ? "✨" : "📘";
       const priorityLabel = PRIORITY_LABELS[todo.priority] || todo.priority;
 
       const entry = [
         `• <b>${escapeTelegramHtml(todo.title)}</b>`,
-        `  📘 ${escapeTelegramHtml(courseName)} | Prioritas: <b>${escapeTelegramHtml(
+        `  ${categoryIcon} ${escapeTelegramHtml(categoryLabel)} | Prioritas: <b>${escapeTelegramHtml(
           priorityLabel
         )}</b>`,
         `  ⏳ <b>${escapeTelegramHtml(urgency.badge)}</b> (${escapeTelegramHtml(
@@ -100,7 +102,7 @@ export async function GET(request: Request) {
 
     const sections: string[] = [
       headerTitle,
-      `Total tugas belum selesai: <b>${pendingTodos.length} tugas</b>`,
+      `Total tugas & pengingat aktif: <b>${pendingTodos.length} agenda</b>`,
     ];
 
     if (doTodayList.length > 0) {

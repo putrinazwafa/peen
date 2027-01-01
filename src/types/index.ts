@@ -36,7 +36,8 @@ export interface Course {
 
 export interface Todo {
   id: string;
-  course_id: string;
+  course_id: string | null;
+  custom_label?: string;
   title: string;
   notes: string;
   due_at: string;
