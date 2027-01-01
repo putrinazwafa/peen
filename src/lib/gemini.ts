@@ -86,7 +86,17 @@ export async function generateStudyPack(
   }
 
   const ai = new GoogleGenAI({ apiKey });
-  const model = process.env.GEMINI_MODEL || "gemini-2.5-flash";
+  const configuredModel = process.env.GEMINI_MODEL?.trim();
+  const candidateModels = Array.from(
+    new Set(
+      [
+        configuredModel,
+        "gemini-3.5-flash-lite",
+        "gemini-3.5-flash",
+        "gemini-2.5-flash-lite",
+      ].filter((m): m is string => Boolean(m))
+    )
+  );
 
   const systemPrompt = [
     "Kamu adalah Study Buddy AI untuk mahasiswa Indonesia.",
@@ -120,15 +130,40 @@ export async function generateStudyPack(
     });
   }
 
-  const response = await ai.models.generateContent({
-    model,
-    contents: [{ role: "user", parts }],
-    config: {
-      responseMimeType: "application/json",
-      responseSchema: STUDY_PACK_SCHEMA,
-      temperature: 0.4,
-    },
-  });
+  let response: Awaited<ReturnType<typeof ai.models.generateContent>> | null = null;
+  let lastError: unknown = null;
+
+  for (const model of candidateModels) {
+    try {
+      response = await ai.models.generateContent({
+        model,
+        contents: [{ role: "user", parts }],
+        config: {
+          responseMimeType: "application/json",
+          responseSchema: STUDY_PACK_SCHEMA,
+          temperature: 0.4,
+        },
+      });
+      break;
+    } catch (err) {
+      lastError = err;
+      const msg = err instanceof Error ? err.message : String(err);
+      const isModelUnavailable =
+        msg.includes("NOT_FOUND") ||
+        msg.includes("404") ||
+        msg.includes("no longer available") ||
+        msg.includes("not found");
+      if (!isModelUnavailable) {
+        throw err;
+      }
+    }
+  }
+
+  if (!response) {
+    throw lastError instanceof Error
+      ? lastError
+      : new Error("Semua model Gemini tidak tersedia untuk API key ini.");
+  }
 
   const rawText = response.text;
   if (!rawText) {
