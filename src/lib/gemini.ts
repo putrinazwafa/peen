@@ -246,6 +246,25 @@ function normalizeQuizItems(
   return result;
 }
 
+const ADAPTIVE_QUIZ_RULES = [
+  "ATURAN PENYESUAIAN FORMAT SOAL DENGAN JENIS MATERI (WAJIB DIIKUTI!):",
+  "Analisis isi/topik materi terlebih dahulu, lalu SESUAIKAN 100% bentuk soal dengan karakteristik materinya:",
+  "1. Jika materi tentang TOEFL Written Expression / Error Recognition / Error Analysis / Analisis Kesalahan Grammar Bahasa Inggris:",
+  "   - JANGAN membuat soal teori umum seperti 'Apa tujuan TOEFL Written Expression?'.",
+  "   - Buat soal PRAKTIK ANALISIS KESALAHAN KALIMAT BAHASA INGGRIS asli bergaya TOEFL!",
+  "   - Format question: 'Pilih bagian yang SALAH secara tata bahasa:\\n<kalimat bahasa Inggris lengkap dengan 4 kata/frasa ditandai [A: ...], [B: ...], [C: ...], [D: ...]>'.",
+  "   - Format options: 4 kata/frasa tersebut (tanpa huruf A/B/C/D di depannya, berurutan sesuai [A], [B], [C], [D]).",
+  "   - Pastikan TEPAT 1 bagian yang salah secara tata bahasa dan 3 bagian lainnya 100% benar secara gramatikal!",
+  "   - Format explanation (Bahasa Indonesia): 'Keyword: ... | Perbaikan: <salah> -> <benar>. <penjelasan aturan grammar secara ringkas & jelas>'.",
+  "   - Contoh: question = 'Pilih bagian yang SALAH secara tata bahasa:\\nOn Ellesmere Island in the Arctic, one fossil forest [A: consists] of [B: a nearly] hundred large stumps [C: scattered] on an [D: exposed] coal bed.', options = ['consists', 'a nearly', 'scattered', 'exposed'], correctIndex = 1, explanation = 'Keyword: hundred large stumps | Perbaikan: a nearly -> nearly. Kata \"a nearly\" tidak memerlukan indefinite article \"a\" karena kata benda \"stumps\" berbentuk jamak (plural).'",
+  "2. Jika materi tentang English Structure / Grammar / Fill-in-the-blank / Vocabulary / Reading:",
+  "   - Buat soal latihan praktik bahasa Inggris asli (melengkapi kalimat rumpang / memilih tenses atau struktur yang tepat / makna kosakata dalam konteks) dengan pembahasan Bahasa Indonesia yang jelas.",
+  "3. Jika materi berisi rumus, perhitungan, rangkaian, elektronika, robotika, atau pemrograman:",
+  "   - Buat soal latihan hitungan, analisis rangkaian/algoritma, atau studi kasus teknis sesuai pola soal pada materi tersebut.",
+  "4. Jika materi bersifat teori / arsitektur / konsep umum:",
+  "   - Buat soal pemahaman mendalam, perbandingan konsep, studi kasus nyata, dan troubleshooting yang 100% merujuk pada isi materi.",
+].join("\n");
+
 export async function generateStudyPack(
   input: GenerateStudyPackInput
 ): Promise<GeneratedStudyPack> {
@@ -254,9 +273,11 @@ export async function generateStudyPack(
     "Analisis materi perkuliahan yang diberikan (baik berupa teks panjang, slide PowerPoint/PPTX, dokumen PDF, screenshot slide, maupun foto papan tulis).",
     "Hasilkan JSON terstruktur dalam Bahasa Indonesia yang jelas, akurat, ramah dibaca, dan tidak bertele-tele:",
     "- title: judul topik materi yang rapi.",
-    "- summary: 5-8 poin inti yang langsung menangkap konsep utama, rumus/definisi penting, dan hubungan antar konsep.",
-    "- flashcards: 6-10 kartu tanya-jawab untuk latihan active recall.",
-    "- quiz: TEPAT 10 soal pilihan ganda UNIK (tidak boleh mirip satu sama lain), masing-masing 4 pilihan jawaban, correctIndex 0-3, dan explanation singkat.",
+    "- summary: 5-8 poin inti yang langsung menangkap konsep utama, rumus/aturan penting, dan contoh kunci.",
+    "- flashcards: 6-10 kartu tanya-jawab untuk latihan active recall (untuk materi bahasa Inggris/grammar, buat flashcard aturan grammar + contoh salah vs benar).",
+    "- quiz: TEPAT 10 soal pilihan ganda UNIK (tidak boleh mirip satu sama lain), masing-masing 4 pilihan jawaban, correctIndex 0-3, dan explanation jelas.",
+    "",
+    ADAPTIVE_QUIZ_RULES,
   ].join("\n");
 
   const parts: GeminiPart[] = [{ text: systemPrompt }];
@@ -332,9 +353,10 @@ export async function generateFreshQuizSet(input: {
   const previous = (input.previousQuestions ?? []).filter(Boolean);
   const promptLines = [
     "Kamu adalah dosen & Study Buddy AI untuk mahasiswa Indonesia.",
-    `Buatkan TEPAT ${askCount} soal pilihan ganda BARU, BERBEDA, dan TIDAK SALING MENGULANG dalam Bahasa Indonesia untuk topik: "${input.title}".`,
-    "Setiap soal wajib punya tepat 4 opsi jawaban (tanpa huruf A/B/C/D), correctIndex (0-3), dan explanation singkat padat.",
-    "Gunakan variasi sudut pandang yang luas agar soal benar-benar segar: studi kasus lapangan, analisis skenario, perbandingan antar teknologi/konsep, identifikasi kelebihan/kekurangan, troubleshooting/sebab-akibat, urutan proses, serta aplikasi praktis.",
+    `Buatkan TEPAT ${askCount} soal pilihan ganda BARU, BERBEDA, dan TIDAK SALING MENGULANG untuk topik: "${input.title}".`,
+    "Setiap soal wajib punya tepat 4 opsi jawaban (tanpa huruf A/B/C/D), correctIndex (0-3), dan explanation jelas dalam Bahasa Indonesia.",
+    "",
+    ADAPTIVE_QUIZ_RULES,
     "",
     "Ringkasan Inti Materi:",
     ...input.summary.map((s, i) => `${i + 1}. ${s}`),

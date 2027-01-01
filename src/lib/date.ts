@@ -88,13 +88,17 @@ function dateKeyToUtcMidnightMs(key: string): number {
 
 /**
  * Menghitung H-X murni berdasarkan selisih TANGGAL kalender pengumpulan (WIB),
- * bukan selisih jam/waktu MK dimulai — sehingga semua tugas di tanggal yang sama
- * selalu menampilkan H-X dan jumlah hari yang konsisten.
+ * dan memadukannya dengan Tingkat Prioritas:
+ * - urgent (Mendesak): selalu disorot "Kerjakan Terlebih Dahulu" kapan pun deadline-nya
+ * - high (Tinggi): mulai disorot prioritas lebih awal sejak H-3
+ * - medium (Sedang): mulai disorot prioritas saat H-1 / Hari Ini
+ * - low (Rendah): disorot hanya saat Hari Ini / Terlewat
  */
 export function getDeadlineUrgency(
   isoString: string,
   now = new Date(),
-  timeZone = DEFAULT_TZ
+  timeZone = DEFAULT_TZ,
+  priority: PriorityLevel = "medium"
 ): UrgencyMeta {
   const due = new Date(isoString);
   const diffMs = due.getTime() - now.getTime();
@@ -139,28 +143,34 @@ export function getDeadlineUrgency(
   if (calendarDiffDays === 1) {
     return {
       level: "tomorrow",
-      badge: "H-1 • Besok",
+      badge: priority === "urgent" ? "Mendesak • H-1 Besok" : "H-1 • Besok",
       remainingText: "1 hari lagi (Besok)",
-      doToday: true,
+      doToday: priority !== "low",
     };
   }
 
   // Jatuh tempo 2-3 hari lagi berdasarkan tanggal pengumpulan
   if (calendarDiffDays <= 3) {
+    const earlySpotlight = priority === "urgent" || priority === "high";
     return {
       level: "soon",
-      badge: `H-${calendarDiffDays} • Segera`,
+      badge:
+        priority === "urgent"
+          ? `Mendesak • H-${calendarDiffDays}`
+          : priority === "high"
+          ? `Prioritas Tinggi • H-${calendarDiffDays}`
+          : `H-${calendarDiffDays} • Segera`,
       remainingText: `${calendarDiffDays} hari lagi`,
-      doToday: false,
+      doToday: earlySpotlight,
     };
   }
 
   // Jatuh tempo > 3 hari berdasarkan tanggal pengumpulan
   return {
-    level: "upcoming",
-    badge: `H-${calendarDiffDays}`,
+    level: priority === "urgent" ? "soon" : "upcoming",
+    badge: priority === "urgent" ? `Mendesak • H-${calendarDiffDays}` : `H-${calendarDiffDays}`,
     remainingText: `${calendarDiffDays} hari lagi`,
-    doToday: false,
+    doToday: priority === "urgent",
   };
 }
 
@@ -171,17 +181,29 @@ const PRIORITY_WEIGHT: Record<PriorityLevel, number> = {
   low: 1,
 };
 
-export function sortDeadlines(todos: Todo[]): Todo[] {
+/**
+ * Mengurutkan Daftar Deadline:
+ * 1. Tugas Mendesak (urgent) atau yang sudah terlewat/hari ini diprioritaskan di atas
+ * 2. Berdasarkan tanggal kalender pengumpulan terdekat (WIB)
+ * 3. Untuk tugas di TANGGAL YANG SAMA -> diurutkan berdasarkan Prioritas (Mendesak > Tinggi > Sedang > Rendah)
+ * 4. Jika prioritas juga sama -> diurutkan berdasarkan jam pengumpulan terdekat
+ */
+export function sortDeadlines(todos: Todo[], timeZone = DEFAULT_TZ): Todo[] {
   return [...todos]
     .filter((t) => !t.is_completed)
     .sort((a, b) => {
-      const timeDiff = new Date(a.due_at).getTime() - new Date(b.due_at).getTime();
-      if (Math.abs(timeDiff) > 1000 * 60 * 60 * 6) {
-        return timeDiff;
+      const aDateKey = getDateKeyInTZ(new Date(a.due_at), timeZone);
+      const bDateKey = getDateKeyInTZ(new Date(b.due_at), timeZone);
+
+      if (aDateKey !== bDateKey) {
+        return aDateKey.localeCompare(bDateKey);
       }
+
+      // Di tanggal pengumpulan yang sama -> prioritas lebih tinggi selalu di atas!
       const prioDiff = PRIORITY_WEIGHT[b.priority] - PRIORITY_WEIGHT[a.priority];
       if (prioDiff !== 0) return prioDiff;
-      return timeDiff;
+
+      return new Date(a.due_at).getTime() - new Date(b.due_at).getTime();
     });
 }
 

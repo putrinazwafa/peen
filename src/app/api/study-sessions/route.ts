@@ -146,7 +146,7 @@ export async function POST(request: Request) {
         course_id: courseId,
         title: pack.title,
         source_type: sourceType,
-        raw_excerpt: (finalTextContent || titleHint).slice(0, 500),
+        raw_excerpt: (finalTextContent || titleHint).slice(0, 12000),
         summary: pack.summary,
         flashcards: pack.flashcards,
         quiz: pack.quiz,

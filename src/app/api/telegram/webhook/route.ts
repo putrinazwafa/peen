@@ -534,7 +534,7 @@ async function processStudyPayload(
     course_id: courseId || null,
     title: pack.title,
     source_type: sourceType,
-    raw_excerpt: (textContent || titleHint).slice(0, 500),
+    raw_excerpt: (textContent || titleHint).slice(0, 12000),
     summary: pack.summary,
     flashcards: pack.flashcards,
     quiz: pack.quiz,
@@ -609,7 +609,7 @@ async function sendDeadlineList(chatId: number, markMode = false): Promise<void>
   }
 
   const lines = sorted.slice(0, 10).map((todo, idx) => {
-    const urgency = getDeadlineUrgency(todo.due_at);
+    const urgency = getDeadlineUrgency(todo.due_at, new Date(), undefined, todo.priority);
     const courseName = todo.course?.name || "Umum";
     return `${idx + 1}. <b>${escapeTelegramHtml(todo.title)}</b>\n   📘 ${escapeTelegramHtml(
       courseName

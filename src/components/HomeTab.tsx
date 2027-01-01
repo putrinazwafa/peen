@@ -69,7 +69,10 @@ export default function HomeTab({
   const sortedCourses = useMemo(() => sortCourses(courses), [courses]);
   const sortedDeadlines = useMemo(() => sortDeadlines(todos), [todos]);
   const urgentTodayDeadlines = useMemo(
-    () => sortedDeadlines.filter((t) => getDeadlineUrgency(t.due_at).doToday),
+    () =>
+      sortedDeadlines.filter(
+        (t) => getDeadlineUrgency(t.due_at, new Date(), undefined, t.priority).doToday
+      ),
     [sortedDeadlines]
   );
 
@@ -554,6 +557,14 @@ export default function HomeTab({
               {savingTodo ? "Menyimpan..." : "Tambah Tugas"}
             </button>
           </div>
+
+          <p className="mt-2.5 text-[11px] text-rose-900/70 leading-relaxed">
+            <strong>Efek Prioritas:</strong>{" "}
+            <span className="font-semibold text-rose-700">Mendesak</span> (langsung masuk sorotan utama &amp; pengingat prioritas),{" "}
+            <span className="font-semibold text-amber-700">Tinggi</span> (sorotan awal sejak H-3 &amp; urutan atas di tanggal sama),{" "}
+            <span className="font-semibold text-sky-700">Sedang</span> (sorotan mulai H-1),{" "}
+            <span className="font-semibold text-slate-600">Rendah</span> (urutan bawah di tanggal sama).
+          </p>
         </form>
 
         {/* Daftar To-Do */}
@@ -675,7 +686,12 @@ export default function HomeTab({
         ) : (
           <div className="space-y-3">
             {sortedDeadlines.map((todo, index) => {
-              const urgency = getDeadlineUrgency(todo.due_at);
+              const urgency = getDeadlineUrgency(
+                todo.due_at,
+                new Date(),
+                undefined,
+                todo.priority
+              );
               const badgeColor =
                 urgency.level === "overdue"
                   ? "bg-red-600 text-white"

@@ -1194,7 +1194,7 @@ export default function StudyBuddyTab({
                                   key={q.id}
                                   className="rounded-2xl border border-sky-100 bg-white p-5 space-y-3.5 shadow-sm"
                                 >
-                                  <p className="font-bold text-slate-900 text-sm sm:text-base leading-snug">
+                                  <p className="font-bold text-slate-900 text-sm sm:text-base leading-relaxed whitespace-pre-line">
                                     {qIdx + 1}. {q.question}
                                   </p>
 

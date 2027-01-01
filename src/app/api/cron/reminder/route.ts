@@ -76,7 +76,7 @@ export async function GET(request: Request) {
     const upcomingList: string[] = [];
 
     for (const todo of pendingTodos) {
-      const urgency = getDeadlineUrgency(todo.due_at, now);
+      const urgency = getDeadlineUrgency(todo.due_at, now, undefined, todo.priority);
       const courseName = todo.course?.name || "Umum";
       const priorityLabel = PRIORITY_LABELS[todo.priority] || todo.priority;
 
